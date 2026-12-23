@@ -8,7 +8,9 @@
 mod gpu;
 mod message;
 mod scene;
+mod session;
 
+use session::{Session, MAX_CONNECTIONS};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -20,10 +22,21 @@ use gpu::{Gpu, Targets};
 use message::Message;
 use scene::Scene;
 
-const PORT: u16 = 47865;
 const START_TIMEOUT: Duration = Duration::from_secs(20);
 
 fn main() {
+    let session = std::env::var("ASEPOLY_SESSION")
+        .ok()
+        .and_then(|value| Session::parse(&value));
+    let Some(session) = session else {
+        eprintln!("model3d-gpu: start from a client with ASEPOLY_SESSION configured");
+        std::process::exit(1);
+    };
+    let session = Arc::new(session);
+    let listener = TcpListener::bind(("127.0.0.1", session.port)).unwrap_or_else(|e| {
+        eprintln!("model3d-gpu: cannot bind loopback socket: {e}");
+        std::process::exit(3);
+    });
     let gpu = match Gpu::new() {
         Ok(gpu) => Arc::new(gpu),
         Err(e) => {
@@ -31,48 +44,45 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let listener = match TcpListener::bind(("127.0.0.1", PORT)) {
-        Ok(l) => l,
-        Err(e) => {
-            eprintln!("model3d-gpu: cannot listen on port {PORT}: {e}");
-            std::process::exit(3);
-        }
-    };
-    eprintln!("model3d-gpu: {} on port {PORT}", gpu.adapter_name);
+    eprintln!("model3d-gpu: {} on port {}", gpu.adapter_name, session.port);
 
-    let clients = Arc::new(AtomicUsize::new(0));
-    let served = Arc::new(AtomicUsize::new(0));
+    let connections = Arc::new(AtomicUsize::new(0));
+    let active = Arc::new(AtomicUsize::new(0));
     {
-        let served = served.clone();
+        let active = active.clone();
         std::thread::spawn(move || {
             std::thread::sleep(START_TIMEOUT);
-            if served.load(Ordering::SeqCst) == 0 {
+            if active.load(Ordering::SeqCst) == 0 {
                 std::process::exit(0);
             }
         });
     }
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
-        clients.fetch_add(1, Ordering::SeqCst);
-        served.fetch_add(1, Ordering::SeqCst);
+        if connections.load(Ordering::Relaxed) >= MAX_CONNECTIONS {
+            continue;
+        }
+        connections.fetch_add(1, Ordering::Relaxed);
+        let connections = connections.clone();
         let gpu = gpu.clone();
-        let clients = clients.clone();
+        let active = active.clone();
+        let session = session.clone();
         std::thread::spawn(move || {
-            if let Err(e) = serve(&gpu, stream) {
-                eprintln!("model3d-gpu: client: {e}");
+            if let Ok(socket) = session.connect(stream, &gpu.adapter_name) {
+                active.fetch_add(1, Ordering::SeqCst);
+                if let Err(e) = serve(&gpu, socket) {
+                    eprintln!("model3d-gpu: client: {e}");
+                }
+                if active.fetch_sub(1, Ordering::SeqCst) == 1 {
+                    std::process::exit(0);
+                }
             }
-            if clients.fetch_sub(1, Ordering::SeqCst) == 1 {
-                std::process::exit(0);
-            }
+            connections.fetch_sub(1, Ordering::Relaxed);
         });
     }
 }
 
-/// Answers one client's messages until it disconnects.
-fn serve(gpu: &Gpu, stream: TcpStream) -> Result<(), String> {
-    stream.set_nodelay(true).map_err(|e| e.to_string())?;
-    let mut ws = tungstenite::accept(stream).map_err(|e| e.to_string())?;
-    ws.send(Packet::text(format!("ready {}", gpu.adapter_name))).map_err(|e| e.to_string())?;
+fn serve(gpu: &Gpu, mut ws: tungstenite::WebSocket<TcpStream>) -> Result<(), String> {
     let mut scene = Scene::new(&gpu.device);
     let mut targets: Option<Targets> = None;
     loop {

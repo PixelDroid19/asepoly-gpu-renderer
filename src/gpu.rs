@@ -266,7 +266,8 @@ impl Gpu {
     fn uniforms(&self, frame: &Frame, scene: &Scene) -> wgpu::Buffer {
         let look_at = [16, 17, 18].map(|word| float_at(frame.uniforms, word).abs());
         let reach = scene.extent + look_at[0].max(look_at[1]).max(look_at[2]);
-        let mut bytes = frame.uniforms.to_vec();
+        let mut bytes = [0; crate::message::UNIFORM_BYTES];
+        bytes.copy_from_slice(frame.uniforms);
         bytes[12..16].copy_from_slice(&(reach * 4.0).to_le_bytes());
         self.buffer(&bytes, wgpu::BufferUsages::UNIFORM)
     }
@@ -406,8 +407,12 @@ impl Gpu {
         let mut pixels = Vec::with_capacity(row * targets.h as usize);
         {
             let mapped = slice.get_mapped_range().expect("read mapped readback buffer");
-            for line in mapped.chunks(targets.padded_row as usize) {
-                pixels.extend_from_slice(&line[..row]);
+            if row == targets.padded_row as usize {
+                pixels.extend_from_slice(&mapped);
+            } else {
+                for line in mapped.chunks(targets.padded_row as usize) {
+                    pixels.extend_from_slice(&line[..row]);
+                }
             }
         }
         targets.readback.unmap();

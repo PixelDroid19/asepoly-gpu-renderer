@@ -1,13 +1,13 @@
 //! Start the renderer, send a triangle and check the returned pixels.
 
-use std::net::TcpStream;
+use rand::random;
+use std::net::{TcpListener, TcpStream};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message, WebSocket};
 
-const ADDRESS: &str = "127.0.0.1:47865";
 const START_TIMEOUT: Duration = Duration::from_secs(60);
 
 const SIZE: u32 = 64;
@@ -23,13 +23,13 @@ impl Drop for Program {
     }
 }
 
-fn connect(program: &mut Program) -> WebSocket<MaybeTlsStream<TcpStream>> {
+fn connect(program: &mut Program, url: &str) -> WebSocket<MaybeTlsStream<TcpStream>> {
     let start = Instant::now();
     loop {
         if let Some(status) = program.0.try_wait().unwrap() {
             panic!("the program ended with {status}");
         }
-        match tungstenite::connect(format!("ws://{ADDRESS}")) {
+        match tungstenite::connect(url) {
             Ok((socket, _)) => return socket,
             Err(e) => assert!(start.elapsed() < START_TIMEOUT, "cannot connect: {e}"),
         }
@@ -75,12 +75,34 @@ fn frame() -> Message {
 
 #[test]
 fn draws_a_textured_triangle() {
-    assert!(TcpStream::connect(ADDRESS).is_err(), "another program is using {ADDRESS}: close the 3D view first");
-    let mut program = Program(Command::new(env!("CARGO_BIN_EXE_model3d-gpu")).spawn().unwrap());
-    let mut socket = connect(&mut program);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let url = format!("ws://{address}/");
+    let client = format!("{:032x}", random::<u128>());
+    let server = format!("{:032x}", random::<u128>());
+    drop(listener);
+    let mut program = Program(
+        Command::new(env!("CARGO_BIN_EXE_model3d-gpu"))
+            .env("ASEPOLY_SESSION", format!("{}:{client}:{server}", address.port()))
+            .spawn()
+            .unwrap(),
+    );
+
+    // Rejected clients must never receive an adapter name or stop the renderer.
+    let mut rejected = connect(&mut program, &url);
+    rejected.send(Message::text("session invalid")).unwrap();
+    assert!(rejected.read().is_err());
+
+    let mut socket = connect(&mut program, &url);
+    socket.send(Message::text(format!("session {client}"))).unwrap();
     let greeting = socket.read().unwrap().into_text().unwrap();
-    assert!(greeting.starts_with("ready "), "{greeting}");
-    println!("{greeting}");
+    let adapter = greeting
+        .strip_prefix(&format!("ready {server} "))
+        .expect("unexpected renderer");
+    println!("ready {adapter}");
+    let mut other = connect(&mut program, &url);
+    other.send(Message::binary(vec![0; 4])).unwrap();
+    assert!(other.read().is_err());
 
     for part in [world(), red_texture(), frame()] {
         socket.send(part).unwrap();

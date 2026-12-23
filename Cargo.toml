@@ -1,6 +1,6 @@
 [package]
 name = "model3d-gpu"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 publish = false
 license = "MIT"
@@ -21,3 +21,6 @@ panic = "abort"
 
 [target.'cfg(windows)'.build-dependencies]
 tauri-winres = "0.3.6"
+
+[dev-dependencies]
+rand = "0.9"

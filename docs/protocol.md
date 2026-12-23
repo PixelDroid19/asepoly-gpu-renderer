@@ -1,7 +1,18 @@
 # Local rendering protocol
 
-Run one process on the client machine. Connect to `ws://127.0.0.1:47865/`
-and wait for the text greeting `ready <adapter>`. Send one binary WebSocket
+For version 0.2.0, select a free local port above 1023 and generate two
+independent random 128-bit values encoded as 32 lowercase hex digits each.
+Set ASEPOLY_SESSION in the child environment to `port:client:server`.
+Keep credentials private and rotate them for each launch. Connect within
+20 seconds to `ws://127.0.0.1:port/` with no Origin or the matching ws origin.
+Send text `session <client>` within five seconds. Verify the response
+`ready <server> <adapter>` before sending any scene data. Disconnect on
+mismatch. The names in angle brackets represent the corresponding values.
+Up to eight connections share a process. Each frame or texture is limited
+to 16,777,216 pixels and each message to 64 MiB. Local processes able to
+inspect the host environment are outside this trust boundary.
+
+Send one binary WebSocket
 message per request. The renderer reports malformed packets as text beginning
 with `error `. The [Rust client](../tests/smoke.rs) shows the complete exchange.
 

@@ -13,8 +13,8 @@ without installing a host editor.
 Download a [release](https://github.com/PixelDroid19/asepoly-gpu-renderer/releases)
 for Windows x64, Linux x64 (glibc 2.31 or later) or macOS (Intel and Apple silicon).
 Check the file against the release's SHA256SUMS. On Unix, mark the binary executable
-with `chmod +x`. Run it, then connect to `ws://127.0.0.1:47865` within 20 seconds.
-There is no window. Your client receives the rendered image over the connection.
+with `chmod +x`. Launch from a [compatible client](docs/protocol.md) with fresh session credentials.
+There is no graphical interface.
 
 For a complete example, install stable Rust, a native linker and a graphics
 driver, clone this repository, and run the following from its root. On Windows
@@ -32,7 +32,7 @@ Use `cargo build --locked --release` to build the standalone binary in
 ## Operation and privacy
 
 The renderer listens on IPv4 loopback only. Each client has its own scene.
-There is no authentication. Use it on a trusted machine and keep the port
+The client and renderer exchange separate session credentials. Keep the port
 local. The renderer sends the graphics adapter name and pixels to local
 clients. It makes no external connections and has no telemetry or updater.
 Closing the last client stops the process. To uninstall, stop it and remove
@@ -41,7 +41,7 @@ the executable. No service or persistent configuration is installed.
 ## Code signing policy
 
 See the [code signing policy](docs/signing.md) for the current status, review
-process and verification steps. The first Windows release is unsigned.
+process and verification steps. Windows releases are currently unsigned.
 
 ## License
 
