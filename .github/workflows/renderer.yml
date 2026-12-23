@@ -27,8 +27,14 @@ jobs:
           persist-credentials: false
       - name: Install zig, which links against an old glibc
         run: |
-          curl -sSfL -o zig.tar.xz "https://ziglang.org/download/0.17.1/$ZIG.tar.xz"
-          echo "$ZIG_SHA256  zig.tar.xz" | sha256sum --check
+          for base in https://pkg.hexops.org/zig https://ziglang.org/download/0.17.1; do
+            if curl -fsSL --connect-timeout 10 --max-time 90 -o zig.tar.xz "$base/$ZIG.tar.xz" &&
+               echo "$ZIG_SHA256  zig.tar.xz" | sha256sum --check; then
+              break
+            fi
+            rm -f zig.tar.xz
+          done
+          test -s zig.tar.xz
           tar -xf zig.tar.xz -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/$ZIG" >> "$GITHUB_PATH"
       - name: Install a software Vulkan driver, the runner has no GPU
