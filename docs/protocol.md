@@ -1,0 +1,57 @@
+# Local rendering protocol
+
+Run one process on the client machine. Connect to `ws://127.0.0.1:47865/`
+and wait for the text greeting `ready <adapter>`. Send one binary WebSocket
+message per request. The renderer reports malformed packets as text beginning
+with `error `. The [Rust client](../tests/smoke.rs) shows the complete exchange.
+
+Every word is little-endian, either an unsigned 32-bit integer or an IEEE 754
+32-bit float. Colours use RGBA byte order, with red in the low byte. Dimensions
+are integers in 1–8192 subject to device memory and WebSocket message limits.
+The four-byte ASCII labels below are the first four bytes of each request.
+
+## MD3W — replace geometry
+
+Send these fields in order. Each count is one unsigned word. Empty lists
+still need a count.
+
+1. Triangle count, then three vertices per triangle. Each vertex has six floats
+   `x y z u v light`. UVs are normalized. Use the same light on each vertex of
+   a face for flat shading.
+2. Line count and the number of lines drawn before markers, then the lines.
+   Each line has two XYZ endpoints (six floats), colour and flags (two words),
+   then the adjacent face normals (six floats).
+3. Marker count, then markers. Each record has XYZ (three floats), colour and flags.
+
+Line flags are depth test (1), dashed (2) and silhouette (4). Set unused fields
+to zero. Success produces no response.
+
+## MD3T — update texture
+
+Send the full texture width and height, then the patch's x, y, width and height
+in pixels. Follow with tightly packed RGBA bytes in row order. Start with a
+full image and use patches for subsequent updates. Resizing replaces the
+texture. Success produces no response.
+
+## MD3F — render a frame
+
+Send width and height, then the following 28 words in order.
+
+| Words | Type | Data |
+| --- | --- | --- |
+| 0–3 | float | Width, height, near plane, orthographic depth range |
+| 4–7 | float | Camera right XYZ, camera distance |
+| 8–11 | float | Camera up XYZ, focal length in pixels |
+| 12–15 | float | Camera back XYZ, relative depth tolerance |
+| 16–19 | float | Look-at position XYZ, absolute depth tolerance |
+| 20–23 | unsigned | Background, first floor colour, second floor colour, empty texel colour |
+| 24–27 | unsigned | Marker size, highlight colour, feature flags, line width |
+
+Combine floor (1), perspective (2), alpha cutout (4), alpha blending (8)
+and double-sided faces (16) as needed. Use a positive line width.
+Finish with a count and that many unsigned texel indices to highlight
+(`y * texture_width + x`). Send zero to clear the selection.
+
+The binary response contains exactly `width * height * 4` RGBA bytes, with
+no header or row padding. Wait for the response before requesting the next
+frame. Reuse the connection to keep the current texture and geometry.

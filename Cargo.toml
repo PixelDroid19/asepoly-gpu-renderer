@@ -1,0 +1,23 @@
+[package]
+name = "model3d-gpu"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT"
+description = "Local WebSocket renderer for low-poly scenes and pixel art"
+repository = "https://github.com/PixelDroid19/asepoly-gpu-renderer"
+
+[dependencies]
+wgpu = "31"
+pollster = "0.4"
+tungstenite = { version = "0.27", default-features = false, features = ["handshake"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
+# a failed GPU call must end the process, not leave it running without a client
+panic = "abort"
+
+[target.'cfg(windows)'.build-dependencies]
+tauri-winres = "0.3.6"
