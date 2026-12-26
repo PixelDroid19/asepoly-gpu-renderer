@@ -12,7 +12,7 @@ mod session;
 
 use session::{Session, MAX_CONNECTIONS};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -47,37 +47,40 @@ fn main() {
     eprintln!("model3d-gpu: {} on port {}", gpu.adapter_name, session.port);
 
     let connections = Arc::new(AtomicUsize::new(0));
-    let active = Arc::new(AtomicUsize::new(0));
+    let served = Arc::new(AtomicBool::new(false)); // whether some client has proved who it is
     {
-        let active = active.clone();
-        std::thread::spawn(move || {
+        let (connections, served) = (connections.clone(), served.clone());
+        std::thread::spawn(move || loop {
             std::thread::sleep(START_TIMEOUT);
-            if active.load(Ordering::SeqCst) == 0 {
+            if served.load(Ordering::SeqCst) {
+                return;
+            }
+            if connections.load(Ordering::SeqCst) == 0 {
                 std::process::exit(0);
             }
         });
     }
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
-        if connections.load(Ordering::Relaxed) >= MAX_CONNECTIONS {
+        if connections.load(Ordering::SeqCst) >= MAX_CONNECTIONS {
             continue;
         }
-        connections.fetch_add(1, Ordering::Relaxed);
+        connections.fetch_add(1, Ordering::SeqCst);
         let connections = connections.clone();
         let gpu = gpu.clone();
-        let active = active.clone();
+        let served = served.clone();
         let session = session.clone();
         std::thread::spawn(move || {
             if let Ok(socket) = session.connect(stream, &gpu.adapter_name) {
-                active.fetch_add(1, Ordering::SeqCst);
+                served.store(true, Ordering::SeqCst);
                 if let Err(e) = serve(&gpu, socket) {
                     eprintln!("model3d-gpu: client: {e}");
                 }
-                if active.fetch_sub(1, Ordering::SeqCst) == 1 {
-                    std::process::exit(0);
-                }
             }
-            connections.fetch_sub(1, Ordering::Relaxed);
+            // a client that is still connecting counts too: it has been told that this program is there
+            if connections.fetch_sub(1, Ordering::SeqCst) == 1 && served.load(Ordering::SeqCst) {
+                std::process::exit(0);
+            }
         });
     }
 }

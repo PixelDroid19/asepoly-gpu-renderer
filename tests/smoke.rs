@@ -117,4 +117,19 @@ fn draws_a_textured_triangle() {
     };
     assert_eq!(pixel(SIZE / 2, SIZE / 2), RED);
     assert_eq!(pixel(1, 1), BACKGROUND);
+
+    // The program waits for a client that is still connecting when the last one leaves.
+    let mut next = connect(&mut program, &url);
+    socket.close(None).unwrap();
+    while socket.read().is_ok() {}
+    std::thread::sleep(Duration::from_millis(300));
+    next.send(Message::text(format!("session {client}"))).unwrap();
+    assert!(next.read().unwrap().into_text().unwrap().starts_with("ready "));
+
+    next.close(None).unwrap();
+    let left = Instant::now();
+    while program.0.try_wait().unwrap().is_none() {
+        assert!(left.elapsed() < Duration::from_secs(5), "it goes on without clients");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
