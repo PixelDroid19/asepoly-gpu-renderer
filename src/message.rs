@@ -121,6 +121,13 @@ fn parse_world<'a>(r: &mut Reader<'a>) -> Result<World<'a>, String> {
     let lines = r.records(n, LINE_BYTES)?;
     let n = r.u32()?;
     let markers = r.records(n, MARKER_BYTES)?;
+    let invalid = |bytes: &[u8], words: usize| (0..words).any(|i| !float_at(bytes, i).is_finite());
+    if triangles.chunks_exact(TRIANGLE_BYTES).any(|t| invalid(t, 18))
+        || lines.chunks_exact(LINE_BYTES).any(|l| invalid(l, 6) || invalid(&l[32..], 6))
+        || markers.chunks_exact(MARKER_BYTES).any(|m| invalid(m, 3))
+    {
+        return Err("invalid world coordinates".into());
+    }
     Ok(World {
         triangles,
         lines,
@@ -156,6 +163,7 @@ fn parse_frame<'a>(r: &mut Reader<'a>) -> Result<Frame<'a>, String> {
     }
     let indices = r.records(n, 4)?;
     if (0..20).any(|i| !float_at(uniforms, i).is_finite())
+        || [2, 7, 11].iter().any(|&i| float_at(uniforms, i) <= 0.0)
         || float_at(uniforms, 0) != w as f32
         || float_at(uniforms, 1) != h as f32
         || !(1..=16).contains(&word_at(uniforms, 27))
@@ -184,6 +192,7 @@ mod tests {
         frame.extend([0; 28]);
         frame[3] = 64f32.to_bits();
         frame[4] = 64f32.to_bits();
+        for i in [5, 10, 14] { frame[i] = 1f32.to_bits(); }
         frame[30] = 1;
         frame.push(u32::MAX);
         assert!(parse(&words(&frame)).is_err());

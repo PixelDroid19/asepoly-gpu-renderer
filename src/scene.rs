@@ -20,6 +20,10 @@ pub struct Scene {
     pub translucent: bool,
     pub highlight: wgpu::Texture,
     marked: Vec<u32>,
+    alpha: Vec<bool>,
+    partial: usize,
+    pub bindings: Option<wgpu::BindGroup>,
+    pub uniforms: wgpu::Buffer,
 }
 
 fn uint_texture(device: &wgpu::Device, size: (u32, u32), format: wgpu::TextureFormat) -> wgpu::Texture {
@@ -70,6 +74,14 @@ impl Scene {
             translucent: false,
             highlight: uint_texture(device, (1, 1), MASK),
             marked: Vec::new(),
+            partial: 0,
+            alpha: vec![false],
+            bindings: None,
+            uniforms: device.create_buffer(&wgpu::BufferDescriptor {
+                label: None, size: crate::message::UNIFORM_BYTES as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
         }
     }
 
@@ -90,7 +102,11 @@ impl Scene {
         self.lines_before_markers = world.lines_before_markers;
         self.markers = vertices(world.markers);
         self.marker_count = (world.markers.len() / MARKER_BYTES) as u32;
-        self.extent = 1.0;
+        self.extent = 4.0;
+        for record in world.lines.chunks_exact(LINE_BYTES).map(|l| &l[..24])
+            .chain(world.markers.chunks_exact(MARKER_BYTES).map(|m| &m[..12])) {
+            for i in 0..record.len()/4 { self.extent = self.extent.max(float_at(record,i).abs()); }
+        }
         self.centers.clear();
         for triangle in world.triangles.chunks_exact(TRIANGLE_BYTES) {
             let corner = |axis: usize, k: usize| float_at(triangle, k * 6 + axis);
@@ -105,14 +121,23 @@ impl Scene {
     }
 
     pub fn set_texture(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, part: &TexturePart) {
-        let whole = (part.w, part.h) == part.size;
         if (self.texture.width(), self.texture.height()) != part.size {
             self.texture = uint_texture(device, part.size, COLOR);
             self.highlight = uint_texture(device, part.size, MASK);
             self.marked.clear();
+            self.bindings = None;
+            self.alpha = vec![false; (part.size.0 * part.size.1) as usize];
+            self.partial = 0;
         }
-        let see_through = part.texels.chunks_exact(4).any(|t| t[3] > 0 && t[3] < 255);
-        self.translucent = see_through || (self.translucent && !whole);
+        for (row, data) in part.texels.chunks_exact(part.w as usize * 4).enumerate() {
+            let start = (row + part.y as usize) * part.size.0 as usize + part.x as usize;
+            for (slot, pixel) in self.alpha[start..].iter_mut().zip(data.chunks_exact(4)) {
+                let partial = matches!(pixel[3], 1..=254);
+                self.partial = self.partial - *slot as usize + partial as usize;
+                *slot = partial;
+            }
+        }
+        self.translucent = self.partial != 0;
         write_texels(queue, &self.texture, part.x, part.y, part.w, part.h, part.texels);
     }
 

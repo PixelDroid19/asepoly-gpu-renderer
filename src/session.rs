@@ -7,12 +7,13 @@ use tungstenite::handshake::server::{Request, Response};
 use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{Message as Packet, WebSocket};
 
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
-const MAX_MESSAGE: usize = 64 * 1024 * 1024;
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_MESSAGE: usize = 64 * 1024 * 1024 + 128;
 pub const MAX_CONNECTIONS: usize = 8;
 
 pub struct Session {
     pub port: u16,
+    hello: String,
     request: String,
     response: String,
 }
@@ -34,6 +35,7 @@ impl Session {
         }
         Some(Self {
             port,
+            hello: format!("hello {server}"),
             request: format!("session {client}"),
             response: format!("ready {server}"),
         })
@@ -77,12 +79,14 @@ impl Session {
             Some(config),
         )
         .map_err(|_| "handshake rejected")?;
+        ws.send(Packet::text(self.hello.clone())).map_err(|_| "greeting failed")?;
         if !matches!(ws.read(), Ok(Packet::Text(value)) if value.as_str() == self.request) {
             return Err("session rejected");
         }
 
         // An editor may stay idle indefinitely while its user paints in 2D.
         ws.get_ref().set_read_timeout(None).map_err(|_| "socket setup")?;
+        ws.get_ref().set_write_timeout(Some(Duration::from_secs(15))).map_err(|_| "socket setup")?;
         ws.set_config(|c| {
             c.max_message_size = Some(MAX_MESSAGE);
             c.max_frame_size = Some(MAX_MESSAGE);

@@ -39,8 +39,10 @@ pub struct Targets {
     pub w: u32,
     pub h: u32,
     color: wgpu::Texture,
-    depth: wgpu::Texture,
-    face_depth: wgpu::Texture,
+    color_view: wgpu::TextureView,
+    depth_view: wgpu::TextureView,
+    face_depth_view: wgpu::TextureView,
+    lines: Option<wgpu::BindGroup>,
     readback: wgpu::Buffer,
     padded_row: u32,
 }
@@ -80,7 +82,9 @@ impl Targets {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        Targets { w, h, color, depth, face_depth, readback, padded_row }
+        Targets { w, h, color_view: color.create_view(&Default::default()),
+            depth_view: depth.create_view(&Default::default()), face_depth_view: face_depth.create_view(&Default::default()),
+            color, lines: None, readback, padded_row }
     }
 }
 
@@ -263,35 +267,37 @@ impl Gpu {
     }
 
     /// The frame's uniforms with the depth range that holds the whole world from its camera.
-    fn uniforms(&self, frame: &Frame, scene: &Scene) -> wgpu::Buffer {
+    fn uniforms(&self, frame: &Frame, scene: &Scene) {
         let look_at = [16, 17, 18].map(|word| float_at(frame.uniforms, word).abs());
         let reach = scene.extent + look_at[0].max(look_at[1]).max(look_at[2]);
         let mut bytes = [0; crate::message::UNIFORM_BYTES];
         bytes.copy_from_slice(frame.uniforms);
         bytes[12..16].copy_from_slice(&(reach * 4.0).to_le_bytes());
-        self.buffer(&bytes, wgpu::BufferUsages::UNIFORM)
+        self.queue.write_buffer(&scene.uniforms, 0, &bytes);
     }
 
     /// Renders one frame and returns its tightly packed RGBA rows.
-    pub fn render(&self, frame: &Frame, scene: &mut Scene, targets: &Targets) -> Vec<u8> {
+    pub fn render(&self, frame: &Frame, scene: &mut Scene, targets: &mut Targets) -> Result<Vec<u8>, String> {
         scene.set_highlight(&self.queue, &frame.highlight);
-        let uniforms = self.uniforms(frame, scene);
-        let texture_view = scene.texture.create_view(&Default::default());
-        let highlight_view = scene.highlight.create_view(&Default::default());
-        let color_view = targets.color.create_view(&Default::default());
-        let depth_view = targets.depth.create_view(&Default::default());
-        let face_depth_view = targets.face_depth.create_view(&Default::default());
+        self.uniforms(frame, scene);
+        let color_view = &targets.color_view;
+        let depth_view = &targets.depth_view;
+        let face_depth_view = &targets.face_depth_view;
         let group = |layout, entries: &[wgpu::BindGroupEntry]| {
             self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries })
         };
-        let view = |binding, view| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(view) };
-        let camera = wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() };
-        let scene_group = group(&self.scene_layout, &[camera.clone(), view(1, &texture_view), view(2, &highlight_view)]);
-        let line_group = group(&self.line_layout, &[camera, view(3, &face_depth_view)]);
+        fn view(binding: u32, view: &wgpu::TextureView) -> wgpu::BindGroupEntry<'_> { wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(view) } }
+        let camera = wgpu::BindGroupEntry { binding: 0, resource: scene.uniforms.as_entire_binding() };
+        let scene_group = scene.bindings.get_or_insert_with(|| {
+            let texture = scene.texture.create_view(&Default::default());
+            let mask = scene.highlight.create_view(&Default::default());
+            group(&self.scene_layout, &[camera.clone(), view(1, &texture), view(2, &mask)])
+        }).clone();
+        let line_group = targets.lines.get_or_insert_with(|| group(&self.line_layout, &[camera, view(3, face_depth_view)]));
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        self.draw_faces(&mut encoder, frame, scene, &scene_group, &color_view, &face_depth_view, &depth_view);
-        self.draw_lines(&mut encoder, frame, scene, &line_group, &color_view);
+        self.draw_faces(&mut encoder, frame, scene, &scene_group, color_view, face_depth_view, depth_view);
+        self.draw_lines(&mut encoder, frame, scene, line_group, color_view);
         encoder.copy_texture_to_buffer(
             targets.color.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
@@ -321,7 +327,7 @@ impl Gpu {
     ) {
         let background = frame.uniform(20);
         let channel = |shift: u32| ((background >> shift) & 255) as f64 / 255.0;
-        let clear = wgpu::Color { r: channel(0), g: channel(8), b: channel(16), a: 1.0 };
+        let clear = wgpu::Color { r: channel(0), g: channel(8), b: channel(16), a: channel(24) };
         let flags = frame.uniform(26);
         let attachment = |view, color| {
             Some(wgpu::RenderPassColorAttachment {
@@ -399,14 +405,19 @@ impl Gpu {
         draw(&self.lines, &scene.lines, line_vertices, scene.lines_before_markers..scene.line_count);
     }
 
-    fn read_pixels(&self, targets: &Targets) -> Vec<u8> {
+    fn read_pixels(&self, targets: &mut Targets) -> Result<Vec<u8>, String> {
         let slice = targets.readback.slice(..);
-        slice.map_async(wgpu::MapMode::Read, |r| r.expect("map readback buffer"));
-        self.device.poll(wgpu::PollType::wait_indefinitely()).expect("wait for GPU");
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| { let _ = tx.send(r); });
+        self.device.poll(wgpu::PollType::Wait {
+            submission_index: None, timeout: Some(std::time::Duration::from_secs(8))
+        }).map_err(|e| e.to_string())?;
+        rx.recv_timeout(std::time::Duration::from_secs(1)).map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
         let row = (targets.w * 4) as usize;
         let mut pixels = Vec::with_capacity(row * targets.h as usize);
         {
-            let mapped = slice.get_mapped_range().expect("read mapped readback buffer");
+            let mapped = slice.get_mapped_range().map_err(|e| e.to_string())?;
             if row == targets.padded_row as usize {
                 pixels.extend_from_slice(&mapped);
             } else {
@@ -416,6 +427,6 @@ impl Gpu {
             }
         }
         targets.readback.unmap();
-        pixels
+        Ok(pixels)
     }
 }

@@ -1,15 +1,16 @@
 # Local rendering protocol
 
-For version 0.2.0, select a free local port above 1023 and generate two
+For version 0.2.1, select a free local port above 1023 and generate two
 independent random 128-bit values encoded as 32 lowercase hex digits each.
 Set ASEPOLY_SESSION in the child environment to `port:client:server`.
 Keep credentials private and rotate them for each launch. Connect within
 20 seconds to `ws://127.0.0.1:port/` with no Origin or the matching ws origin.
-Send text `session <client>` within five seconds. Verify the response
+Verify the first text message is `hello <server>` before sending anything.
+Send text `session <client>` within two seconds. Verify the response
 `ready <server> <adapter>` before sending any scene data. Disconnect on
 mismatch. The names in angle brackets represent the corresponding values.
 Up to eight connections share a process. Each frame or texture is limited
-to 16,777,216 pixels and each message to 64 MiB. Local processes able to
+to 16,777,216 pixels and each message to 64 MiB plus 128 header bytes. Local processes able to
 inspect the host environment are outside this trust boundary.
 
 Send one binary WebSocket

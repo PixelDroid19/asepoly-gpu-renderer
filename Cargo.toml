@@ -1,6 +1,6 @@
 [package]
 name = "model3d-gpu"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 publish = false
 license = "MIT"
@@ -16,8 +16,7 @@ tungstenite = { version = "0.27", default-features = false, features = ["handsha
 opt-level = 3
 lto = "thin"
 strip = true
-# a failed GPU call must end the process, not leave it running without a client
-panic = "abort"
+panic = "unwind"
 
 [target.'cfg(windows)'.build-dependencies]
 tauri-winres = "0.3.6"

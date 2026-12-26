@@ -90,10 +90,12 @@ fn draws_a_textured_triangle() {
 
     // Rejected clients must never receive an adapter name or stop the renderer.
     let mut rejected = connect(&mut program, &url);
+    assert_eq!(rejected.read().unwrap().into_text().unwrap(), format!("hello {server}"));
     rejected.send(Message::text("session invalid")).unwrap();
     assert!(rejected.read().is_err());
 
     let mut socket = connect(&mut program, &url);
+    assert_eq!(socket.read().unwrap().into_text().unwrap(), format!("hello {server}"));
     socket.send(Message::text(format!("session {client}"))).unwrap();
     let greeting = socket.read().unwrap().into_text().unwrap();
     let adapter = greeting
@@ -101,6 +103,7 @@ fn draws_a_textured_triangle() {
         .expect("unexpected renderer");
     println!("ready {adapter}");
     let mut other = connect(&mut program, &url);
+    assert_eq!(other.read().unwrap().into_text().unwrap(), format!("hello {server}"));
     other.send(Message::binary(vec![0; 4])).unwrap();
     assert!(other.read().is_err());
 
@@ -120,6 +123,7 @@ fn draws_a_textured_triangle() {
 
     // The program waits for a client that is still connecting when the last one leaves.
     let mut next = connect(&mut program, &url);
+    assert_eq!(next.read().unwrap().into_text().unwrap(), format!("hello {server}"));
     socket.close(None).unwrap();
     while socket.read().is_ok() {}
     std::thread::sleep(Duration::from_millis(300));

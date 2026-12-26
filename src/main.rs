@@ -14,7 +14,7 @@ use session::{Session, MAX_CONNECTIONS};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tungstenite::Message as Packet;
 
@@ -46,40 +46,51 @@ fn main() {
     };
     eprintln!("model3d-gpu: {} on port {}", gpu.adapter_name, session.port);
 
-    let connections = Arc::new(AtomicUsize::new(0));
-    let served = Arc::new(AtomicBool::new(false)); // whether some client has proved who it is
-    {
-        let (connections, served) = (connections.clone(), served.clone());
-        std::thread::spawn(move || loop {
-            std::thread::sleep(START_TIMEOUT);
-            if served.load(Ordering::SeqCst) {
-                return;
-            }
-            if connections.load(Ordering::SeqCst) == 0 {
-                std::process::exit(0);
-            }
-        });
-    }
-    for stream in listener.incoming() {
-        let Ok(stream) = stream else { continue };
-        if connections.load(Ordering::SeqCst) >= MAX_CONNECTIONS {
-            continue;
+    // Only the accept loop decides when to exit. A pending handshake keeps the listener alive.
+    let pending = Arc::new(AtomicUsize::new(0));
+    let active = Arc::new(AtomicUsize::new(0));
+    let served = Arc::new(AtomicBool::new(false));
+    if listener.set_nonblocking(true).is_err() { return; }
+    let started = Instant::now();
+    let mut idle = started;
+    loop {
+        if !served.load(Ordering::SeqCst) && started.elapsed() >= START_TIMEOUT {
+            return;
         }
-        connections.fetch_add(1, Ordering::SeqCst);
-        let connections = connections.clone();
-        let gpu = gpu.clone();
-        let served = served.clone();
-        let session = session.clone();
+        let stream = match listener.accept() {
+            Ok((stream, _)) => stream,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                if pending.load(Ordering::SeqCst) + active.load(Ordering::SeqCst) > 0 {
+                    idle = Instant::now();
+                } else if served.load(Ordering::SeqCst) && idle.elapsed() >= Duration::from_millis(500) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+                continue;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return,
+        };
+        idle = Instant::now();
+        if pending.load(Ordering::SeqCst) >= 16 || stream.set_nonblocking(false).is_err() { continue; }
+        let (pending, active, served) = (pending.clone(), active.clone(), served.clone());
+        let (gpu, session) = (gpu.clone(), session.clone());
+        pending.fetch_add(1, Ordering::SeqCst);
         std::thread::spawn(move || {
+            struct Slot(Arc<AtomicUsize>);
+            impl Drop for Slot {
+                fn drop(&mut self) { self.0.fetch_sub(1, Ordering::SeqCst); }
+            }
+            let connecting = Slot(pending);
             if let Ok(socket) = session.connect(stream, &gpu.adapter_name) {
+                let count = active.fetch_add(1, Ordering::SeqCst);
+                let _connected = Slot(active);
+                drop(connecting);
+                if count >= MAX_CONNECTIONS { return; }
                 served.store(true, Ordering::SeqCst);
                 if let Err(e) = serve(&gpu, socket) {
                     eprintln!("model3d-gpu: client: {e}");
                 }
-            }
-            // a client that is still connecting counts too: it has been told that this program is there
-            if connections.fetch_sub(1, Ordering::SeqCst) == 1 && served.load(Ordering::SeqCst) {
-                std::process::exit(0);
             }
         });
     }
@@ -108,7 +119,7 @@ fn serve(gpu: &Gpu, mut ws: tungstenite::WebSocket<TcpStream>) -> Result<(), Str
             Ok(Message::Frame(frame)) => {
                 let fits = targets.take().filter(|t| t.w == frame.w && t.h == frame.h);
                 let fits = targets.insert(fits.unwrap_or_else(|| Targets::new(&gpu.device, frame.w, frame.h)));
-                Packet::binary(gpu.render(&frame, &mut scene, fits))
+                Packet::binary(gpu.render(&frame, &mut scene, fits)?)
             }
             Err(e) => Packet::text(format!("error {e}")),
         };

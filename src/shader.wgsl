@@ -139,7 +139,7 @@ fn glass_fs(v: FaceOut) -> @location(0) vec4<f32> {
   let texel = texel_at(v.uv);
   let t = textureLoad(tex, texel, 0);
   if (t.a == 0u || t.a == 255u) { discard; }
-  return vec4<f32>(lit(vec3<f32>(t.rgb), v.light, texel) / 255.0, f32(t.a) / 255.0);
+  return vec4<f32>(min(floor(vec3<f32>(t.rgb) * v.light), vec3<f32>(255.0)) / 255.0, f32(t.a) / 255.0);
 }
 
 // ---- lines and markers -------------------------------------------------------------------
