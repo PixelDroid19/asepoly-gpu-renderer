@@ -42,15 +42,15 @@ jobs:
       - name: Remap CI paths for reproducible binaries
         run: |
           sep=$'\x1f'
-          flags="--remap-path-prefix=${GITHUB_WORKSPACE}=/src"
-          flags+="${sep}--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
+          flags="--remap-path-prefix=${HOME}=/build"
           flags+="${sep}--remap-path-prefix=${RUSTUP_HOME:-$HOME/.rustup}=/rustup"
-          flags+="${sep}--remap-path-prefix=${HOME}=/home"
+          flags+="${sep}--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
+          flags+="${sep}--remap-path-prefix=${GITHUB_WORKSPACE}=/src"
           echo "CARGO_ENCODED_RUSTFLAGS=$flags" >> "$GITHUB_ENV"
       - run: cargo build --release --locked
       - name: Verify no CI runner paths leaked into Linux binary
         run: |
-          if strings target/release/model3d-gpu | grep -iE '/home/runner|/Users/runner|runneradmin'; then
+          if strings target/release/model3d-gpu | grep -iE '/home/|/users/|c:\\users\\|runneradmin'; then
             echo "CI runner path leaked into model3d-gpu"
             exit 1
           fi
@@ -79,10 +79,10 @@ jobs:
           $sep = [string][char]0x1f
           $flags = @(
             '-C', 'target-feature=+crt-static',
-            "--remap-path-prefix=$($env:GITHUB_WORKSPACE)=src",
-            "--remap-path-prefix=$cargoHome=cargo",
+            "--remap-path-prefix=$($env:USERPROFILE)=build",
             "--remap-path-prefix=$rustupHome=rustup",
-            "--remap-path-prefix=$($env:USERPROFILE)=home"
+            "--remap-path-prefix=$cargoHome=cargo",
+            "--remap-path-prefix=$($env:GITHUB_WORKSPACE)=src"
           ) -join $sep
           "CARGO_ENCODED_RUSTFLAGS=$flags" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - run: cargo build --release --locked
@@ -91,7 +91,7 @@ jobs:
         run: |
           $bytes = [System.IO.File]::ReadAllBytes('target/release/model3d-gpu.exe')
           $ascii = [System.Text.Encoding]::ASCII.GetString($bytes)
-          if ($ascii -match '(?i)runneradmin|Users\\runner|/home/runner|/Users/runner') {
+          if ($ascii -match '(?i)/home/|/users/|c:\\users\\|runneradmin') {
             throw 'CI runner path leaked into model3d-gpu.exe'
           }
           Write-Host 'No CI runner paths found in model3d-gpu.exe'
@@ -207,10 +207,10 @@ jobs:
       - name: Remap CI paths for reproducible binaries
         run: |
           sep=$'\x1f'
-          flags="--remap-path-prefix=${GITHUB_WORKSPACE}=/src"
-          flags+="${sep}--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
+          flags="--remap-path-prefix=${HOME}=/build"
           flags+="${sep}--remap-path-prefix=${RUSTUP_HOME:-$HOME/.rustup}=/rustup"
-          flags+="${sep}--remap-path-prefix=${HOME}=/home"
+          flags+="${sep}--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
+          flags+="${sep}--remap-path-prefix=${GITHUB_WORKSPACE}=/src"
           echo "CARGO_ENCODED_RUSTFLAGS=$flags" >> "$GITHUB_ENV"
       - run: cargo test --release --locked -- --nocapture
       - name: Build one program for Apple silicon and Intel
@@ -222,7 +222,7 @@ jobs:
           lipo -info model3d-gpu-macos
       - name: Verify no CI runner paths leaked into macOS binary
         run: |
-          if strings model3d-gpu-macos | grep -iE '/Users/runner|/home/runner|runneradmin'; then
+          if strings model3d-gpu-macos | grep -iE '/home/|/users/|c:\\users\\|runneradmin'; then
             echo "CI runner path leaked into model3d-gpu-macos"
             exit 1
           fi
