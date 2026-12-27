@@ -161,7 +161,9 @@ jobs:
             $ready = [System.Text.Encoding]::UTF8.GetString($buf, 0, $r2.Count)
             if (-not $ready.StartsWith("ready $server ")) { throw "Bad ready for $dirName`: $ready" }
             Write-Host "PASS launcher '$dirName' -> $ready"
-            $ws.CloseAsync([System.Net.WebSockets.WebSocketCloseStatus]::NormalClosure, 'bye', [System.Threading.CancellationToken]::None).GetAwaiter().GetResult()
+            try {
+              $ws.CloseOutputAsync([System.Net.WebSockets.WebSocketCloseStatus]::NormalClosure, 'bye', [System.Threading.CancellationToken]::None).GetAwaiter().GetResult()
+            } catch {}
             $ws.Dispose()
             Start-Sleep -Milliseconds 800
             if (Get-Process -Name 'model3d-gpu' -ErrorAction SilentlyContinue) {
