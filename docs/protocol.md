@@ -8,12 +8,19 @@ The latter takes precedence if both are present.
 Keep credentials private and rotate them for each launch. Connect within
 20 seconds to `ws://127.0.0.1:port/` with no Origin or the matching ws origin.
 Verify the first text message is `hello <server>` before sending anything.
-Send text `session <client>` within two seconds. Verify the response
+Send text `session <client>` immediately. In 0.2.2 the two-second deadline includes the HTTP handshake. Verify the response
 `ready <server> <adapter>` before sending any scene data. Disconnect on
 mismatch. The names in angle brackets represent the corresponding values.
 Up to eight connections share a process. Each frame or texture is limited
 to 16,777,216 pixels and each message to 64 MiB plus 128 header bytes. Local processes able to
 inspect the host environment are outside this trust boundary.
+
+With a known 0.2.2 or newer executable, optionally send the text message
+`capabilities` after authentication. The response is a space-separated list
+of key/value pairs, for example
+`protocol=1 version=0.2.2 max_side=8192 max_pixels=16777216 max_message=67108992 patches=1`.
+Older versions ignore text after authentication, so skip this query for
+legacy clients or when the executable version is unknown.
 
 In 0.2.2 the renderer budgets 1 GiB across clients on one device for estimated
 geometry, textures, rendering and readback. Driver and network allocations and

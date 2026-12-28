@@ -1,8 +1,9 @@
 //! Per-launch credentials are inherited from the parent. Keep them out of the
 //! WebSocket URL, error responses, and renderer logs.
 use model3d_gpu::MAX_MESSAGE;
+use std::io::{self, Read, Write};
 use std::net::TcpStream;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tungstenite::handshake::server::{Request, Response};
 use tungstenite::protocol::WebSocketConfig;
@@ -10,6 +11,45 @@ use tungstenite::{Message as Packet, WebSocket};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 pub const MAX_CONNECTIONS: usize = 8;
+
+// Limit the whole greeting, including HTTP, even when it arrives in several reads.
+pub struct LocalStream {
+    socket: TcpStream,
+    deadline: Option<Instant>,
+}
+
+impl LocalStream {
+    fn remaining(&self) -> io::Result<Option<Duration>> {
+        self.deadline
+            .map(|end| {
+                end.checked_duration_since(Instant::now())
+                    .filter(|t| !t.is_zero())
+                    .ok_or_else(|| io::Error::from(io::ErrorKind::TimedOut))
+            })
+            .transpose()
+    }
+}
+
+impl Read for LocalStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Some(time) = self.remaining()? {
+            self.socket.set_read_timeout(Some(time))?;
+        }
+        self.socket.read(buf)
+    }
+}
+
+impl Write for LocalStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if let Some(time) = self.remaining()? {
+            self.socket.set_write_timeout(Some(time))?;
+        }
+        self.socket.write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.socket.flush()
+    }
+}
 
 pub struct Session {
     pub port: u16,
@@ -59,14 +99,12 @@ impl Session {
         &self,
         stream: TcpStream,
         adapter: &str,
-    ) -> Result<WebSocket<TcpStream>, &'static str> {
+    ) -> Result<WebSocket<LocalStream>, &'static str> {
         stream.set_nodelay(true).map_err(|_| "socket setup")?;
-        stream
-            .set_read_timeout(Some(HANDSHAKE_TIMEOUT))
-            .map_err(|_| "read timeout")?;
-        stream
-            .set_write_timeout(Some(HANDSHAKE_TIMEOUT))
-            .map_err(|_| "write timeout")?;
+        let stream = LocalStream {
+            socket: stream,
+            deadline: Some(Instant::now() + HANDSHAKE_TIMEOUT),
+        };
         let config = WebSocketConfig::default()
             .read_buffer_size(8192)
             .max_message_size(Some(128))
@@ -92,10 +130,15 @@ impl Session {
         }
 
         // An editor may stay idle indefinitely while its user paints in 2D.
-        ws.get_ref()
+        let stream = ws.get_mut();
+        stream.remaining().map_err(|_| "greeting timed out")?;
+        stream.deadline = None;
+        stream
+            .socket
             .set_read_timeout(None)
             .map_err(|_| "socket setup")?;
-        ws.get_ref()
+        stream
+            .socket
             .set_write_timeout(Some(Duration::from_secs(15)))
             .map_err(|_| "socket setup")?;
         ws.set_config(|c| {
@@ -111,6 +154,26 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn handshake_deadline_expires_but_editor_sessions_can_remain_idle() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let mut stream = LocalStream {
+            socket,
+            deadline: Some(Instant::now()),
+        };
+        assert_eq!(
+            stream.read(&mut [0; 1]).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+        assert_eq!(
+            stream.write(&[1]).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+        stream.deadline = None;
+        assert!(stream.remaining().unwrap().is_none());
+    }
 
     #[test]
     fn requires_two_distinct_credentials_and_a_nonprivileged_port() {

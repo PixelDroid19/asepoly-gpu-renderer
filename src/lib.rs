@@ -14,6 +14,17 @@ use std::sync::atomic::AtomicU64;
 
 pub const MAX_MESSAGE: usize = 64 * 1024 * 1024 + 128;
 
+/// Space-separated fields. Clients should ignore keys they do not recognize.
+pub fn capabilities() -> String {
+    format!(
+        "protocol=1 version={} max_side={} max_pixels={} max_message={} patches=1",
+        env!("CARGO_PKG_VERSION"),
+        message::MAX_SIZE,
+        message::MAX_PIXELS,
+        MAX_MESSAGE
+    )
+}
+
 /// One graphics device shared by independent clients.
 pub struct Renderer {
     gpu: Gpu,

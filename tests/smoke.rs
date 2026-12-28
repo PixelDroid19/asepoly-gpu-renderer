@@ -119,6 +119,10 @@ fn draws_a_textured_triangle() {
         .strip_prefix(&format!("ready {server} "))
         .expect("unexpected renderer");
     println!("ready {adapter}");
+    socket.send(Message::text("capabilities")).unwrap();
+    let caps = socket.read().unwrap().into_text().unwrap();
+    assert_eq!(caps.as_str(), model3d_gpu::capabilities());
+    assert!(caps.starts_with("protocol=1 "));
     let mut other = connect(&mut program, &url);
     assert_eq!(
         other.read().unwrap().into_text().unwrap(),

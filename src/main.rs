@@ -9,7 +9,7 @@ use model3d_gpu::Renderer;
 mod session;
 
 use session::{Session, MAX_CONNECTIONS};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -45,7 +45,7 @@ fn main() {
         session.port
     );
 
-    // Only the accept loop decides when to exit. A pending handshake keeps the listener alive.
+    // Only the accept loop decides when to exit. Pending handshakes get a short grace period.
     let pending = Arc::new(AtomicUsize::new(0));
     let active = Arc::new(AtomicUsize::new(0));
     let served = Arc::new(AtomicBool::new(false));
@@ -109,11 +109,19 @@ fn main() {
     }
 }
 
-fn serve(gpu: &Renderer, mut ws: tungstenite::WebSocket<TcpStream>) -> Result<(), String> {
+fn serve(
+    gpu: &Renderer,
+    mut ws: tungstenite::WebSocket<session::LocalStream>,
+) -> Result<(), String> {
     let mut client = gpu.client();
     loop {
         let data = match ws.read() {
             Ok(Packet::Binary(data)) => data,
+            Ok(Packet::Text(text)) if text == "capabilities" => {
+                ws.send(Packet::text(model3d_gpu::capabilities()))
+                    .map_err(|e| e.to_string())?;
+                continue;
+            }
             Ok(Packet::Close(_)) => return Ok(()),
             Ok(_) => continue,
             Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => {

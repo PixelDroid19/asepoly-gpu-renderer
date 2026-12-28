@@ -13,7 +13,7 @@ const FRAME: u32 = 0x4633_444D; // "MD3F"
 
 pub const MAX_SIZE: u32 = 8192;
 // Preserve wide viewports and 4K output while bounding all per-pixel buffers.
-const MAX_PIXELS: u32 = 4096 * 4096;
+pub const MAX_PIXELS: u32 = 4096 * 4096;
 pub const UNIFORM_BYTES: usize = 112;
 pub const TRIANGLE_BYTES: usize = 72;
 pub const LINE_BYTES: usize = 56;
