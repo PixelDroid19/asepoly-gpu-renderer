@@ -26,10 +26,18 @@ pub struct Scene {
     pub uniforms: wgpu::Buffer,
 }
 
-fn uint_texture(device: &wgpu::Device, size: (u32, u32), format: wgpu::TextureFormat) -> wgpu::Texture {
+fn uint_texture(
+    device: &wgpu::Device,
+    size: (u32, u32),
+    format: wgpu::TextureFormat,
+) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
         label: None,
-        size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: size.0,
+            height: size.1,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -41,7 +49,15 @@ fn uint_texture(device: &wgpu::Device, size: (u32, u32), format: wgpu::TextureFo
 }
 
 /// Writes w x h texels at (x, y).
-fn write_texels(queue: &wgpu::Queue, texture: &wgpu::Texture, x: u32, y: u32, w: u32, h: u32, data: &[u8]) {
+fn write_texels(
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+    data: &[u8],
+) {
     queue.write_texture(
         wgpu::TexelCopyTextureInfo {
             texture,
@@ -50,8 +66,16 @@ fn write_texels(queue: &wgpu::Queue, texture: &wgpu::Texture, x: u32, y: u32, w:
             aspect: wgpu::TextureAspect::All,
         },
         data,
-        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(data.len() as u32 / h), rows_per_image: Some(h) },
-        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(data.len() as u32 / h),
+            rows_per_image: Some(h),
+        },
+        wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
     );
 }
 
@@ -78,7 +102,8 @@ impl Scene {
             alpha: vec![false],
             bindings: None,
             uniforms: device.create_buffer(&wgpu::BufferDescriptor {
-                label: None, size: crate::message::UNIFORM_BYTES as u64,
+                label: None,
+                size: crate::message::UNIFORM_BYTES as u64,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
@@ -103,14 +128,21 @@ impl Scene {
         self.markers = vertices(world.markers);
         self.marker_count = (world.markers.len() / MARKER_BYTES) as u32;
         self.extent = 4.0;
-        for record in world.lines.chunks_exact(LINE_BYTES).map(|l| &l[..24])
-            .chain(world.markers.chunks_exact(MARKER_BYTES).map(|m| &m[..12])) {
-            for i in 0..record.len()/4 { self.extent = self.extent.max(float_at(record,i).abs()); }
+        for record in world
+            .lines
+            .chunks_exact(LINE_BYTES)
+            .map(|l| &l[..24])
+            .chain(world.markers.chunks_exact(MARKER_BYTES).map(|m| &m[..12]))
+        {
+            for i in 0..record.len() / 4 {
+                self.extent = self.extent.max(float_at(record, i).abs());
+            }
         }
         self.centers.clear();
         for triangle in world.triangles.chunks_exact(TRIANGLE_BYTES) {
             let corner = |axis: usize, k: usize| float_at(triangle, k * 6 + axis);
-            let center = [0, 1, 2].map(|axis| (corner(axis, 0) + corner(axis, 1) + corner(axis, 2)) / 3.0);
+            let center =
+                [0, 1, 2].map(|axis| (corner(axis, 0) + corner(axis, 1) + corner(axis, 2)) / 3.0);
             for k in 0..3 {
                 for axis in 0..3 {
                     self.extent = self.extent.max(corner(axis, k).abs());
@@ -138,7 +170,15 @@ impl Scene {
             }
         }
         self.translucent = self.partial != 0;
-        write_texels(queue, &self.texture, part.x, part.y, part.w, part.h, part.texels);
+        write_texels(
+            queue,
+            &self.texture,
+            part.x,
+            part.y,
+            part.w,
+            part.h,
+            part.texels,
+        );
     }
 
     /// Marks these texels and no others.
@@ -147,7 +187,12 @@ impl Scene {
             return;
         }
         let (w, h) = (self.highlight.width(), self.highlight.height());
-        let rows = self.marked.iter().chain(texels).map(|t| t / w).filter(|&row| row < h);
+        let rows = self
+            .marked
+            .iter()
+            .chain(texels)
+            .map(|t| t / w)
+            .filter(|&row| row < h);
         let (first, last) = rows.fold((h, 0), |(lo, hi), row| (lo.min(row), hi.max(row)));
         self.marked = texels.to_vec();
         if first > last {
@@ -155,7 +200,10 @@ impl Scene {
         }
         let mut mask = vec![0u8; (w * (last - first + 1)) as usize];
         for &t in texels {
-            if let Some(m) = t.checked_sub(first * w).and_then(|i| mask.get_mut(i as usize)) {
+            if let Some(m) = t
+                .checked_sub(first * w)
+                .and_then(|i| mask.get_mut(i as usize))
+            {
                 *m = 1;
             }
         }
@@ -171,6 +219,9 @@ impl Scene {
         };
         let mut order: Vec<u32> = (0..self.triangle_count).collect();
         order.sort_by(|&a, &b| depth(a).total_cmp(&depth(b)));
-        order.into_iter().flat_map(|t| [t * 3, t * 3 + 1, t * 3 + 2]).collect()
+        order
+            .into_iter()
+            .flat_map(|t| [t * 3, t * 3 + 1, t * 3 + 2])
+            .collect()
     }
 }

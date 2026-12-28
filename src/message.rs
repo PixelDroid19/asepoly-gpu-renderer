@@ -85,7 +85,11 @@ impl<'a> Reader<'a> {
     }
 
     fn records(&mut self, count: u32, size: usize) -> Result<&'a [u8], String> {
-        self.bytes((count as usize).checked_mul(size).ok_or("count too large")?)
+        self.bytes(
+            (count as usize)
+                .checked_mul(size)
+                .ok_or("count too large")?,
+        )
     }
 
     fn size(&mut self, what: &str) -> Result<(u32, u32), String> {
@@ -122,8 +126,12 @@ fn parse_world<'a>(r: &mut Reader<'a>) -> Result<World<'a>, String> {
     let n = r.u32()?;
     let markers = r.records(n, MARKER_BYTES)?;
     let invalid = |bytes: &[u8], words: usize| (0..words).any(|i| !float_at(bytes, i).is_finite());
-    if triangles.chunks_exact(TRIANGLE_BYTES).any(|t| invalid(t, 18))
-        || lines.chunks_exact(LINE_BYTES).any(|l| invalid(l, 6) || invalid(&l[32..], 6))
+    if triangles
+        .chunks_exact(TRIANGLE_BYTES)
+        .any(|t| invalid(t, 18))
+        || lines
+            .chunks_exact(LINE_BYTES)
+            .any(|l| invalid(l, 6) || invalid(&l[32..], 6))
         || markers.chunks_exact(MARKER_BYTES).any(|m| invalid(m, 3))
     {
         return Err("invalid world coordinates".into());
@@ -185,14 +193,20 @@ mod tests {
 
     #[test]
     fn refuses_what_does_not_add_up() {
-        let words = |list: &[u32]| list.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
+        let words = |list: &[u32]| {
+            list.iter()
+                .flat_map(|w| w.to_le_bytes())
+                .collect::<Vec<u8>>()
+        };
         assert!(parse(&[]).is_err());
         assert!(parse(&words(&[TEXTURE, 8192, 8192, 0, 0, 1, 1, 7])).is_err());
         let mut frame = vec![FRAME, 64, 64];
         frame.extend([0; 28]);
         frame[3] = 64f32.to_bits();
         frame[4] = 64f32.to_bits();
-        for i in [5, 10, 14] { frame[i] = 1f32.to_bits(); }
+        for i in [5, 10, 14] {
+            frame[i] = 1f32.to_bits();
+        }
         frame[30] = 1;
         frame.push(u32::MAX);
         assert!(parse(&words(&frame)).is_err());
@@ -206,7 +220,10 @@ mod tests {
         assert!(parse(&words(&[TEXTURE, 2, 2, 1, 1, 2, 2])).is_err());
         assert!(parse(&words(&[FRAME, 0, 5])).is_err());
         assert!(parse(&words(&[WORLD, 0, 0, 0, 0, 9])).is_err());
-        assert!(matches!(parse(&words(&[WORLD, 0, 0, 0, 0])), Ok(Message::World(_))));
+        assert!(matches!(
+            parse(&words(&[WORLD, 0, 0, 0, 0])),
+            Ok(Message::World(_))
+        ));
         assert!(matches!(
             parse(&words(&[TEXTURE, 2, 2, 1, 1, 1, 1, 7])),
             Ok(Message::Texture(_))

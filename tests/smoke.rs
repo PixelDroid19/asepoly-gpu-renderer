@@ -38,7 +38,12 @@ fn connect(program: &mut Program, url: &str) -> WebSocket<MaybeTlsStream<TcpStre
 }
 
 fn message(words: &[u32]) -> Message {
-    Message::binary(words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>())
+    Message::binary(
+        words
+            .iter()
+            .flat_map(|w| w.to_le_bytes())
+            .collect::<Vec<u8>>(),
+    )
 }
 
 fn floats<const N: usize>(values: [f32; N]) -> [u32; N] {
@@ -83,27 +88,41 @@ fn draws_a_textured_triangle() {
     drop(listener);
     let mut program = Program(
         Command::new(env!("CARGO_BIN_EXE_model3d-gpu"))
-            .env("ASEPOLY_SESSION", format!("{}:{client}:{server}", address.port()))
+            .env(
+                "ASEPOLY_SESSION",
+                format!("{}:{client}:{server}", address.port()),
+            )
             .spawn()
             .unwrap(),
     );
 
     // Rejected clients must never receive an adapter name or stop the renderer.
     let mut rejected = connect(&mut program, &url);
-    assert_eq!(rejected.read().unwrap().into_text().unwrap(), format!("hello {server}"));
+    assert_eq!(
+        rejected.read().unwrap().into_text().unwrap(),
+        format!("hello {server}")
+    );
     rejected.send(Message::text("session invalid")).unwrap();
     assert!(rejected.read().is_err());
 
     let mut socket = connect(&mut program, &url);
-    assert_eq!(socket.read().unwrap().into_text().unwrap(), format!("hello {server}"));
-    socket.send(Message::text(format!("session {client}"))).unwrap();
+    assert_eq!(
+        socket.read().unwrap().into_text().unwrap(),
+        format!("hello {server}")
+    );
+    socket
+        .send(Message::text(format!("session {client}")))
+        .unwrap();
     let greeting = socket.read().unwrap().into_text().unwrap();
     let adapter = greeting
         .strip_prefix(&format!("ready {server} "))
         .expect("unexpected renderer");
     println!("ready {adapter}");
     let mut other = connect(&mut program, &url);
-    assert_eq!(other.read().unwrap().into_text().unwrap(), format!("hello {server}"));
+    assert_eq!(
+        other.read().unwrap().into_text().unwrap(),
+        format!("hello {server}")
+    );
     other.send(Message::binary(vec![0; 4])).unwrap();
     assert!(other.read().is_err());
 
@@ -123,17 +142,29 @@ fn draws_a_textured_triangle() {
 
     // The program waits for a client that is still connecting when the last one leaves.
     let mut next = connect(&mut program, &url);
-    assert_eq!(next.read().unwrap().into_text().unwrap(), format!("hello {server}"));
+    assert_eq!(
+        next.read().unwrap().into_text().unwrap(),
+        format!("hello {server}")
+    );
     socket.close(None).unwrap();
     while socket.read().is_ok() {}
     std::thread::sleep(Duration::from_millis(300));
-    next.send(Message::text(format!("session {client}"))).unwrap();
-    assert!(next.read().unwrap().into_text().unwrap().starts_with("ready "));
+    next.send(Message::text(format!("session {client}")))
+        .unwrap();
+    assert!(next
+        .read()
+        .unwrap()
+        .into_text()
+        .unwrap()
+        .starts_with("ready "));
 
     next.close(None).unwrap();
     let left = Instant::now();
     while program.0.try_wait().unwrap().is_none() {
-        assert!(left.elapsed() < Duration::from_secs(5), "it goes on without clients");
+        assert!(
+            left.elapsed() < Duration::from_secs(5),
+            "it goes on without clients"
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
 }

@@ -24,7 +24,9 @@ impl Session {
         let port = fields.next()?.parse::<u16>().ok()?;
         let client = fields.next()?;
         let server = fields.next()?;
-        let valid = |s: &str| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()) && s != "0".repeat(32);
+        let valid = |s: &str| {
+            s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()) && s != "0".repeat(32)
+        };
         if port < 1024
             || fields.next().is_some()
             || !valid(client)
@@ -53,7 +55,11 @@ impl Session {
             && origins.next().is_none()
     }
 
-    pub fn connect(&self, stream: TcpStream, adapter: &str) -> Result<WebSocket<TcpStream>, &'static str> {
+    pub fn connect(
+        &self,
+        stream: TcpStream,
+        adapter: &str,
+    ) -> Result<WebSocket<TcpStream>, &'static str> {
         stream.set_nodelay(true).map_err(|_| "socket setup")?;
         stream
             .set_read_timeout(Some(HANDSHAKE_TIMEOUT))
@@ -79,14 +85,19 @@ impl Session {
             Some(config),
         )
         .map_err(|_| "handshake rejected")?;
-        ws.send(Packet::text(self.hello.clone())).map_err(|_| "greeting failed")?;
+        ws.send(Packet::text(self.hello.clone()))
+            .map_err(|_| "greeting failed")?;
         if !matches!(ws.read(), Ok(Packet::Text(value)) if value.as_str() == self.request) {
             return Err("session rejected");
         }
 
         // An editor may stay idle indefinitely while its user paints in 2D.
-        ws.get_ref().set_read_timeout(None).map_err(|_| "socket setup")?;
-        ws.get_ref().set_write_timeout(Some(Duration::from_secs(15))).map_err(|_| "socket setup")?;
+        ws.get_ref()
+            .set_read_timeout(None)
+            .map_err(|_| "socket setup")?;
+        ws.get_ref()
+            .set_write_timeout(Some(Duration::from_secs(15)))
+            .map_err(|_| "socket setup")?;
         ws.set_config(|c| {
             c.max_message_size = Some(MAX_MESSAGE);
             c.max_frame_size = Some(MAX_MESSAGE);
@@ -118,9 +129,11 @@ mod tests {
 
     #[test]
     fn only_local_native_clients_can_start_a_session() {
-        let session = Session::parse(&format!("49152:{}:{}", "a".repeat(32), "b".repeat(32))).unwrap();
+        let session =
+            Session::parse(&format!("49152:{}:{}", "a".repeat(32), "b".repeat(32))).unwrap();
         let mut req = Request::new(());
-        req.headers_mut().insert("host", "127.0.0.1:49152".parse().unwrap());
+        req.headers_mut()
+            .insert("host", "127.0.0.1:49152".parse().unwrap());
         assert!(session.allowed(&req));
         req.headers_mut()
             .insert("origin", "ws://127.0.0.1:49152".parse().unwrap());
@@ -131,7 +144,8 @@ mod tests {
             .insert("origin", "https://example.org".parse().unwrap());
         assert!(!session.allowed(&req));
         req.headers_mut().remove("origin");
-        req.headers_mut().insert("host", "example.org".parse().unwrap());
+        req.headers_mut()
+            .insert("host", "example.org".parse().unwrap());
         assert!(!session.allowed(&req));
     }
 }
