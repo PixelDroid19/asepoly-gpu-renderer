@@ -10,7 +10,7 @@ use budget::Reservation;
 use gpu::{Gpu, Targets};
 use message::Message;
 use scene::Scene;
-use std::sync::atomic::AtomicU64;
+use std::sync::Mutex;
 
 pub const MAX_MESSAGE: usize = 64 * 1024 * 1024 + 128;
 
@@ -28,14 +28,14 @@ pub fn capabilities() -> String {
 /// One graphics device shared by independent clients.
 pub struct Renderer {
     gpu: Gpu,
-    reserved: AtomicU64,
+    reserved: Mutex<u64>,
 }
 
 impl Renderer {
     pub fn new() -> Result<Self, String> {
         Ok(Self {
             gpu: Gpu::new()?,
-            reserved: AtomicU64::new(0),
+            reserved: Mutex::new(0),
         })
     }
 

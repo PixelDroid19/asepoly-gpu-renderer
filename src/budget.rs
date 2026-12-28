@@ -2,19 +2,19 @@
 //! Driver allocations, network buffers and short-lived copies are outside this budget.
 
 use crate::message::{Message, TRIANGLE_BYTES};
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::Mutex;
 
 const LIMIT: u64 = 1024 * 1024 * 1024;
 
 pub struct Reservation<'a> {
-    used: &'a AtomicU64,
+    used: &'a Mutex<u64>,
     world: u64,
     texture: u64,
     frame: u64,
 }
 
 impl<'a> Reservation<'a> {
-    pub fn new(used: &'a AtomicU64) -> Self {
+    pub fn new(used: &'a Mutex<u64>) -> Self {
         Self {
             used,
             world: 0,
@@ -45,12 +45,12 @@ impl<'a> Reservation<'a> {
                 (&mut self.frame, storage + 4 * f.highlight.len() as u64)
             }
         };
-        self.used
-            .fetch_update(Relaxed, Relaxed, |total| {
-                let next = total - *slot + bytes;
-                (next <= LIMIT).then_some(next)
-            })
-            .map_err(|_| "renderer memory budget exceeded")?;
+        let mut total = self.used.lock().unwrap_or_else(|e| e.into_inner());
+        let next = *total - *slot + bytes;
+        if next > LIMIT {
+            return Err("renderer memory budget exceeded".into());
+        }
+        *total = next;
         *slot = bytes;
         Ok(())
     }
@@ -58,8 +58,8 @@ impl<'a> Reservation<'a> {
 
 impl Drop for Reservation<'_> {
     fn drop(&mut self) {
-        self.used
-            .fetch_sub(self.world + self.texture + self.frame, Relaxed);
+        let mut total = self.used.lock().unwrap_or_else(|e| e.into_inner());
+        *total -= self.world + self.texture + self.frame;
     }
 }
 
@@ -70,7 +70,7 @@ mod tests {
 
     #[test]
     fn clients_share_space_and_failed_resize_preserves_the_old_reservation() {
-        let used = AtomicU64::new(0);
+        let used = Mutex::new(0);
         let frame = |w| {
             Message::Frame(Frame {
                 w,
@@ -84,12 +84,12 @@ mod tests {
             c.reserve(&frame(4096)).unwrap();
         }
         clients[3].reserve(&frame(1)).unwrap();
-        let before = used.load(Relaxed);
+        let before = *used.lock().unwrap();
         assert!(clients[3].reserve(&frame(4096)).is_err());
-        assert_eq!(used.load(Relaxed), before);
+        assert_eq!(*used.lock().unwrap(), before);
         clients[0].reserve(&frame(1)).unwrap();
         clients[3].reserve(&frame(4096)).unwrap();
         drop(clients);
-        assert_eq!(used.load(Relaxed), 0);
+        assert_eq!(*used.lock().unwrap(), 0);
     }
 }

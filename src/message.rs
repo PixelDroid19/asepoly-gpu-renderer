@@ -127,12 +127,20 @@ fn parse_world<'a>(r: &mut Reader<'a>) -> Result<World<'a>, String> {
     let markers = r.records(n, MARKER_BYTES)?;
     let invalid = |bytes: &[u8], words: usize| (0..words).any(|i| !float_at(bytes, i).is_finite());
     if triangles
-        .chunks_exact(TRIANGLE_BYTES)
+        .as_chunks::<TRIANGLE_BYTES>()
+        .0
+        .iter()
         .any(|t| invalid(t, 18))
         || lines
-            .chunks_exact(LINE_BYTES)
+            .as_chunks::<LINE_BYTES>()
+            .0
+            .iter()
             .any(|l| invalid(l, 6) || invalid(&l[32..], 6))
-        || markers.chunks_exact(MARKER_BYTES).any(|m| invalid(m, 3))
+        || markers
+            .as_chunks::<MARKER_BYTES>()
+            .0
+            .iter()
+            .any(|m| invalid(m, 3))
     {
         return Err("invalid world coordinates".into());
     }

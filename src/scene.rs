@@ -136,9 +136,18 @@ impl Scene {
         self.extent = 4.0;
         for record in world
             .lines
-            .chunks_exact(LINE_BYTES)
+            .as_chunks::<LINE_BYTES>()
+            .0
+            .iter()
             .map(|l| &l[..24])
-            .chain(world.markers.chunks_exact(MARKER_BYTES).map(|m| &m[..12]))
+            .chain(
+                world
+                    .markers
+                    .as_chunks::<MARKER_BYTES>()
+                    .0
+                    .iter()
+                    .map(|m| &m[..12]),
+            )
         {
             for i in 0..record.len() / 4 {
                 self.extent = self.extent.max(float_at(record, i).abs());
@@ -151,7 +160,7 @@ impl Scene {
         } else {
             self.centers.reserve_exact(count);
         }
-        for triangle in world.triangles.chunks_exact(TRIANGLE_BYTES) {
+        for triangle in world.triangles.as_chunks::<TRIANGLE_BYTES>().0 {
             let corner = |axis: usize, k: usize| float_at(triangle, k * 6 + axis);
             let center =
                 [0, 1, 2].map(|axis| (corner(axis, 0) + corner(axis, 1) + corner(axis, 2)) / 3.0);
@@ -175,7 +184,10 @@ impl Scene {
         }
         for (row, data) in part.texels.chunks_exact(part.w as usize * 4).enumerate() {
             let start = (row + part.y as usize) * part.size.0 as usize + part.x as usize;
-            for (slot, pixel) in self.alpha[start..].iter_mut().zip(data.chunks_exact(4)) {
+            for (slot, pixel) in self.alpha[start..]
+                .iter_mut()
+                .zip(data.as_chunks::<4>().0.iter())
+            {
                 let partial = matches!(pixel[3], 1..=254);
                 self.partial = self.partial - *slot as usize + partial as usize;
                 *slot = partial;
