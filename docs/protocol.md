@@ -1,8 +1,10 @@
 # Local rendering protocol
 
-For version 0.2.1, select a free local port above 1023 and generate two
+For versions 0.2.1 and 0.2.2, select a free local port above 1023 and generate two
 independent random 128-bit values encoded as 32 lowercase hex digits each.
-Set ASEPOLY_SESSION in the child environment to `port:client:server`.
+Set `MODEL3D_SESSION` in the child environment to `port:client:server` for
+0.2.2. Clients that also target 0.2.1 can set `ASEPOLY_SESSION` instead.
+The latter takes precedence if both are present.
 Keep credentials private and rotate them for each launch. Connect within
 20 seconds to `ws://127.0.0.1:port/` with no Origin or the matching ws origin.
 Verify the first text message is `hello <server>` before sending anything.
@@ -12,6 +14,12 @@ mismatch. The names in angle brackets represent the corresponding values.
 Up to eight connections share a process. Each frame or texture is limited
 to 16,777,216 pixels and each message to 64 MiB plus 128 header bytes. Local processes able to
 inspect the host environment are outside this trust boundary.
+
+In 0.2.2 the renderer budgets 1 GiB across clients on one device for estimated
+geometry, textures, rendering and readback. Driver and network allocations and
+temporary copies are extra. A request over budget returns a text error before
+replacing the previous resource. Retry with smaller resources or close an
+unused scene. This is an admission check, not a guarantee of available VRAM.
 
 Send one binary WebSocket
 message per request. The renderer reports malformed packets as text beginning

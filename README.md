@@ -37,6 +37,15 @@ On Windows append `.exe` to the executable path. The [Python client](examples/tr
 and [Rust test](tests/smoke.rs) show the same protocol. To render a sequence
 of thumbnails, keep the connection open and send a new camera for each view.
 
+## Embed in Rust
+
+Add this checkout as a path dependency with `cargo add --path /path/to/asepoly-gpu-renderer`.
+Create one `model3d_gpu::Renderer::new()?` per device and a `renderer.client()`
+per independent scene. Pass the [same binary requests](docs/protocol.md) to
+`client.submit(&bytes)?`. Updates return `None`, and a frame returns
+`Some(pixels)` in RGBA order. Rendering waits for readback, so call it off
+the UI thread. The [two-client test](tests/smoke.rs) draws without a socket.
+
 ## Operation and privacy
 
 The renderer listens on IPv4 loopback only. Each client has its own scene.

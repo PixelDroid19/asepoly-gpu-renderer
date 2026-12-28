@@ -110,22 +110,28 @@ impl Scene {
         }
     }
 
-    pub fn set_world(&mut self, device: &wgpu::Device, world: &World) {
-        let vertices = |data: &[u8]| {
-            (!data.is_empty()).then(|| {
-                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: None,
-                    contents: data,
-                    usage: wgpu::BufferUsages::VERTEX,
-                })
-            })
+    pub fn set_world(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, world: &World) {
+        let vertices = |slot: &mut Option<wgpu::Buffer>, data: &[u8]| {
+            if data.is_empty() {
+                *slot = None;
+            } else if let Some(buffer) = slot.as_ref().filter(|b| b.size() == data.len() as u64) {
+                queue.write_buffer(buffer, 0, data);
+            } else {
+                *slot = Some(
+                    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: None,
+                        contents: data,
+                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    }),
+                );
+            }
         };
-        self.triangles = vertices(world.triangles);
+        vertices(&mut self.triangles, world.triangles);
         self.triangle_count = (world.triangles.len() / TRIANGLE_BYTES) as u32;
-        self.lines = vertices(world.lines);
+        vertices(&mut self.lines, world.lines);
         self.line_count = (world.lines.len() / LINE_BYTES) as u32;
         self.lines_before_markers = world.lines_before_markers;
-        self.markers = vertices(world.markers);
+        vertices(&mut self.markers, world.markers);
         self.marker_count = (world.markers.len() / MARKER_BYTES) as u32;
         self.extent = 4.0;
         for record in world
@@ -139,6 +145,12 @@ impl Scene {
             }
         }
         self.centers.clear();
+        let count = self.triangle_count as usize;
+        if self.centers.capacity() > 2 * count {
+            self.centers = Vec::with_capacity(count);
+        } else {
+            self.centers.reserve_exact(count);
+        }
         for triangle in world.triangles.chunks_exact(TRIANGLE_BYTES) {
             let corner = |axis: usize, k: usize| float_at(triangle, k * 6 + axis);
             let center =
@@ -156,7 +168,7 @@ impl Scene {
         if (self.texture.width(), self.texture.height()) != part.size {
             self.texture = uint_texture(device, part.size, COLOR);
             self.highlight = uint_texture(device, part.size, MASK);
-            self.marked.clear();
+            self.marked = Vec::new();
             self.bindings = None;
             self.alpha = vec![false; (part.size.0 * part.size.1) as usize];
             self.partial = 0;

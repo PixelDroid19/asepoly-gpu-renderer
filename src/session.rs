@@ -1,5 +1,6 @@
 //! Per-launch credentials are inherited from the parent. Keep them out of the
 //! WebSocket URL, error responses, and renderer logs.
+use model3d_gpu::MAX_MESSAGE;
 use std::net::TcpStream;
 use std::time::Duration;
 
@@ -8,7 +9,6 @@ use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{Message as Packet, WebSocket};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
-const MAX_MESSAGE: usize = 64 * 1024 * 1024 + 128;
 pub const MAX_CONNECTIONS: usize = 8;
 
 pub struct Session {

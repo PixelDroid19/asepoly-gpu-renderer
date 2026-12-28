@@ -20,6 +20,7 @@ struct Program(Child);
 impl Drop for Program {
     fn drop(&mut self) {
         let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }
 
@@ -51,10 +52,10 @@ fn floats<const N: usize>(values: [f32; N]) -> [u32; N] {
 }
 
 /// One triangle around the origin, facing the camera, in full light.
-fn world() -> Message {
+fn world(u: f32) -> Message {
     let mut words = vec![0x5733_444D, 1];
     for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (0.0, 1.0)] {
-        words.extend(floats([x, y, 0.0, 0.5, 0.5, 1.0]));
+        words.extend(floats([x, y, 0.0, u, 0.5, 1.0]));
     }
     words.extend([0, 0, 0]); // no lines, no markers
     message(&words)
@@ -126,7 +127,7 @@ fn draws_a_textured_triangle() {
     other.send(Message::binary(vec![0; 4])).unwrap();
     assert!(other.read().is_err());
 
-    for part in [world(), red_texture(), frame()] {
+    for part in [world(0.5), red_texture(), frame()] {
         socket.send(part).unwrap();
     }
     let reply = socket.read().unwrap();
@@ -167,4 +168,30 @@ fn draws_a_textured_triangle() {
         );
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+#[test]
+fn embedded_clients_reuse_geometry_and_apply_texture_patches_independently() {
+    let renderer = model3d_gpu::Renderer::new().unwrap();
+    let mut a = renderer.client();
+    let mut b = renderer.client();
+    let green = 0xff00_ff00;
+    let patch = message(&[0x5433_444D, 2, 1, 1, 0, 1, 1, RED]);
+    let both = message(&[0x5433_444D, 2, 1, 0, 0, 2, 1, RED, green]);
+    let center = |client: &mut model3d_gpu::Client<'_>| {
+        let pixels = client.submit(&frame().into_data()).unwrap().unwrap();
+        let at = ((SIZE / 2 * SIZE + SIZE / 2) * 4) as usize;
+        u32::from_le_bytes(pixels[at..at + 4].try_into().unwrap())
+    };
+    for c in [&mut a, &mut b] {
+        for msg in [world(0.75), both.clone()] {
+            assert!(c.submit(&msg.into_data()).unwrap().is_none());
+        }
+        assert_eq!(center(c), RED);
+        c.submit(&world(1.5).into_data()).unwrap();
+        assert_eq!(center(c), green);
+    }
+    a.submit(&patch.into_data()).unwrap();
+    assert_eq!(center(&mut a), RED);
+    assert_eq!(center(&mut b), green);
 }
