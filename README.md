@@ -1,4 +1,4 @@
-# AsePoly GPU Renderer
+# model3d-gpu
 
 Render textured, low-poly scenes to RGBA pixels from a local application.
 The renderer keeps geometry and textures on the GPU between frames. Send a
@@ -10,24 +10,32 @@ without installing a host editor.
 
 ## Try it
 
-Download a [release](https://github.com/PixelDroid19/asepoly-gpu-renderer/releases)
-for Windows x64, Linux x64 (glibc 2.31 or later) or macOS (Intel and Apple silicon).
-Check the file against the release's SHA256SUMS. On Unix, mark the binary executable
-with `chmod +x`. Launch from a [compatible client](docs/protocol.md) with fresh session credentials.
-There is no graphical interface.
+Build this checkout with stable Rust, a native linker and a graphics driver.
+On Windows use the MSVC toolchain with the Windows SDK.
 
-For a complete example, install stable Rust, a native linker and a graphics
-driver, clone this repository, and run the following from its root. On Windows
-use the MSVC toolchain with the Windows SDK. Close any other renderer first.
+The older v0.1.0 download uses a different protocol. It cannot run the example
+below. Use the source build until a matching release is available.
 
 ```sh
-cargo test --locked --release --test smoke -- --nocapture
+cargo build --locked --release
+cargo test --locked --release
 ```
 
-The [example client](tests/smoke.rs) starts the executable, sends one red
-triangle and checks the centre and background pixels of a 64 × 64 image.
-Use `cargo build --locked --release` to build the standalone binary in
-`target/release`. Run `cargo test --locked --release` for the full suite.
+### Draw a triangle from Python
+
+This small client starts the renderer, checks the session, uploads two texels
+and saves a red and green triangle to `triangle.png` in the current directory.
+It works without an editor or a display window. Use a virtual environment
+with Python 3.10 or later. Python is only needed for this example.
+
+```sh
+python -m pip install "websockets>=15,<18"
+python examples/triangle.py target/release/model3d-gpu
+```
+
+On Windows append `.exe` to the executable path. The [Python client](examples/triangle.py)
+and [Rust test](tests/smoke.rs) show the same protocol. To render a sequence
+of thumbnails, keep the connection open and send a new camera for each view.
 
 ## Operation and privacy
 

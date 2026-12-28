@@ -28,7 +28,7 @@ Send these fields in order. Each count is one unsigned word. Empty lists
 still need a count.
 
 1. Triangle count, then three vertices per triangle. Each vertex has six floats
-   `x y z u v light`. UVs are normalized. Use the same light on each vertex of
+   `x y z u v light`. UVs are in texels, measured from the top left. The centre of pixel (i, j) is (i + 0.5, j + 0.5). Multiply normalized UVs by the texture dimensions before sending them. Use the same light on each vertex of
    a face for flat shading.
 2. Line count and the number of lines drawn before markers, then the lines.
    Each line has two XYZ endpoints (six floats), colour and flags (two words),
@@ -51,7 +51,7 @@ Send width and height, then the following 28 words in order.
 
 | Words | Type | Data |
 | --- | --- | --- |
-| 0–3 | float | Width, height, near plane, orthographic depth range |
+| 0–3 | float | Width, height, near plane, reserved (send 0, the renderer computes the depth range) |
 | 4–7 | float | Camera right XYZ, camera distance |
 | 8–11 | float | Camera up XYZ, focal length in pixels |
 | 12–15 | float | Camera back XYZ, relative depth tolerance |
@@ -60,7 +60,7 @@ Send width and height, then the following 28 words in order.
 | 24–27 | unsigned | Marker size, highlight colour, feature flags, line width |
 
 Combine floor (1), perspective (2), alpha cutout (4), alpha blending (8)
-and double-sided faces (16) as needed. Use a positive line width.
+and double-sided faces (16) as needed. Use an integer line width from 1 to 16.
 Finish with a count and that many unsigned texel indices to highlight
 (`y * texture_width + x`). Send zero to clear the selection.
 
