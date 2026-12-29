@@ -199,3 +199,27 @@ fn embedded_clients_reuse_geometry_and_apply_texture_patches_independently() {
     assert_eq!(center(&mut a), RED);
     assert_eq!(center(&mut b), green);
 }
+
+#[test]
+fn translucent_frames_survive_repeated_draws_and_world_changes() {
+    let renderer = model3d_gpu::Renderer::new().unwrap();
+    let mut client = renderer.client();
+    let texture = message(&[0x5433_444D, 1, 1, 0, 0, 1, 1, 0x8000_00FF]);
+    client.submit(&texture.into_data()).unwrap();
+    let mut view = frame().into_data().to_vec();
+    view[(3 + 26) * 4] |= 8;
+    let triangle = world(0.5).into_data();
+    for count in [1u32, 2, 1] {
+        let mut geometry = triangle[..4].to_vec();
+        geometry.extend(count.to_le_bytes());
+        for _ in 0..count {
+            geometry.extend_from_slice(&triangle[8..80]);
+        }
+        geometry.extend_from_slice(&triangle[80..]);
+        client.submit(&geometry).unwrap();
+        let pixels = client.submit(&view).unwrap().unwrap();
+        assert_eq!(pixels, client.submit(&view).unwrap().unwrap());
+        let red = pixels[((SIZE / 2 * SIZE + SIZE / 2) * 4) as usize];
+        assert!(red > 17 && red < 255);
+    }
+}

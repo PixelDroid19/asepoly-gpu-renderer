@@ -23,6 +23,9 @@ fn main() {
         .or_else(|_| std::env::var("MODEL3D_SESSION"))
         .ok()
         .and_then(|value| Session::parse(&value));
+    // Clear both aliases before the GPU driver or any worker threads start.
+    std::env::remove_var("ASEPOLY_SESSION");
+    std::env::remove_var("MODEL3D_SESSION");
     let Some(session) = session else {
         eprintln!("model3d-gpu: start from a client with MODEL3D_SESSION configured");
         std::process::exit(1);

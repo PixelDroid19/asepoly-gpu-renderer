@@ -6,6 +6,7 @@ use crate::message::{float_at, TexturePart, World, LINE_BYTES, MARKER_BYTES, TRI
 
 pub struct Scene {
     pub triangles: Option<wgpu::Buffer>,
+    pub blend_indices: Option<wgpu::Buffer>,
     pub triangle_count: u32,
     /// Middle of every triangle, to draw the see-through ones from far to near.
     centers: Vec<[f32; 3]>,
@@ -86,6 +87,7 @@ impl Scene {
     pub fn new(device: &wgpu::Device) -> Self {
         Scene {
             triangles: None,
+            blend_indices: None,
             triangle_count: 0,
             centers: Vec::new(),
             extent: 1.0,
@@ -127,6 +129,9 @@ impl Scene {
             }
         };
         vertices(&mut self.triangles, world.triangles);
+        if self.triangle_count as usize != world.triangles.len() / TRIANGLE_BYTES {
+            self.blend_indices = None;
+        }
         self.triangle_count = (world.triangles.len() / TRIANGLE_BYTES) as u32;
         vertices(&mut self.lines, world.lines);
         self.line_count = (world.lines.len() / LINE_BYTES) as u32;

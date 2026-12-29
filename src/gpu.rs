@@ -1,7 +1,5 @@
 //! The GPU device, its pipelines and how a frame is drawn.
 
-use wgpu::util::DeviceExt;
-
 use crate::message::{float_at, Frame, LINE_BYTES, MARKER_BYTES, TRIANGLE_BYTES};
 use crate::scene::Scene;
 
@@ -358,15 +356,6 @@ impl Gpu {
         })
     }
 
-    fn buffer(&self, contents: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
-        self.device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: None,
-                contents,
-                usage,
-            })
-    }
-
     /// The frame's uniforms with the depth range that holds the whole world from its camera.
     fn uniforms(&self, frame: &Frame, scene: &Scene) {
         let look_at = [16, 17, 18].map(|word| float_at(frame.uniforms, word).abs());
@@ -457,7 +446,7 @@ impl Gpu {
         &self,
         encoder: &mut wgpu::CommandEncoder,
         frame: &Frame,
-        scene: &Scene,
+        scene: &mut Scene,
         group: &wgpu::BindGroup,
         color: &wgpu::TextureView,
         face_depth: &wgpu::TextureView,
@@ -488,7 +477,16 @@ impl Gpu {
                 let order =
                     scene.far_to_near([12, 13, 14].map(|word| float_at(frame.uniforms, word)));
                 let bytes: Vec<u8> = order.iter().flat_map(|i| i.to_le_bytes()).collect();
-                self.buffer(&bytes, wgpu::BufferUsages::INDEX)
+                let buffer = scene.blend_indices.get_or_insert_with(|| {
+                    self.device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("translucent triangle order"),
+                        size: bytes.len() as u64,
+                        usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    })
+                });
+                self.queue.write_buffer(buffer, 0, &bytes);
+                buffer.clone()
             });
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: None,
@@ -577,6 +575,13 @@ impl Gpu {
     }
 
     fn read_pixels(&self, targets: &mut Targets) -> Result<Vec<u8>, String> {
+        // Cancel a pending map on timeout as well as releasing a successful one.
+        let result = self.map_pixels(targets);
+        targets.readback.unmap();
+        result
+    }
+
+    fn map_pixels(&self, targets: &Targets) -> Result<Vec<u8>, String> {
         let slice = targets.readback.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
         slice.map_async(wgpu::MapMode::Read, move |r| {
@@ -603,7 +608,6 @@ impl Gpu {
                 }
             }
         }
-        targets.readback.unmap();
         Ok(pixels)
     }
 }

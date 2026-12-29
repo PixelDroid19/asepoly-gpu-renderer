@@ -182,6 +182,7 @@ fn parse_frame<'a>(r: &mut Reader<'a>) -> Result<Frame<'a>, String> {
         || [2, 7, 11].iter().any(|&i| float_at(uniforms, i) <= 0.0)
         || float_at(uniforms, 0) != w as f32
         || float_at(uniforms, 1) != h as f32
+        || word_at(uniforms, 24) > 64
         || !(1..=16).contains(&word_at(uniforms, 27))
     {
         return Err("invalid frame parameters".into());
@@ -219,6 +220,10 @@ mod tests {
         frame.push(u32::MAX);
         assert!(parse(&words(&frame)).is_err());
         frame[31] = 0;
+        assert!(parse(&words(&frame)).is_ok());
+        frame[27] = 65;
+        assert!(parse(&words(&frame)).is_err());
+        frame[27] = 64;
         assert!(parse(&words(&frame)).is_ok());
         frame[10] = f32::NAN.to_bits();
         assert!(parse(&words(&frame)).is_err());

@@ -1,6 +1,6 @@
 # Local rendering protocol
 
-For versions 0.2.1 and 0.2.2, select a free local port above 1023 and generate two
+For versions 0.2.1 through 0.2.3, select a free local port above 1023 and generate two
 independent random 128-bit values encoded as 32 lowercase hex digits each.
 Set `MODEL3D_SESSION` in the child environment to `port:client:server` for
 0.2.2. Clients that also target 0.2.1 can set `ASEPOLY_SESSION` instead.
@@ -72,7 +72,7 @@ Send width and height, then the following 28 words in order.
 | 12–15 | float | Camera back XYZ, relative depth tolerance |
 | 16–19 | float | Look-at position XYZ, absolute depth tolerance |
 | 20–23 | unsigned | Background, first floor colour, second floor colour, empty texel colour |
-| 24–27 | unsigned | Marker size, highlight colour, feature flags, line width |
+| 24–27 | unsigned | Marker size (0–64 pixels), highlight colour, feature flags, line width |
 
 Combine floor (1), perspective (2), alpha cutout (4), alpha blending (8)
 and double-sided faces (16) as needed. Use an integer line width from 1 to 16.
