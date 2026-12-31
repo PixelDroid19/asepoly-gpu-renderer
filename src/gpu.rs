@@ -1,10 +1,12 @@
 //! The GPU device, its pipelines and how a frame is drawn.
 
+use crate::lit::LitPipelines;
 use crate::message::{float_at, Frame, LINE_BYTES, MARKER_BYTES, TRIANGLE_BYTES};
 use crate::scene::Scene;
 
 const FLAG_FLOOR: u32 = 1;
-const FLAG_BLEND: u32 = 8;
+pub const FLAG_CUTOUT: u32 = 4;
+pub const FLAG_BLEND: u32 = 8;
 const FLAG_BOTH_SIDES: u32 = 16;
 
 pub struct Gpu {
@@ -18,6 +20,7 @@ pub struct Gpu {
     glass: Sides,
     lines: wgpu::RenderPipeline,
     markers: wgpu::RenderPipeline,
+    lit: LitPipelines,
 }
 
 /// The same pipeline drawing only the outside of the faces, or both sides.
@@ -49,10 +52,10 @@ pub struct Targets {
     padded_row: u32,
 }
 
-const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// The faces' depth again as a colour target: OpenGL cannot load texels of a depth texture.
-const FACE_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
+pub const FACE_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 const NO_FACE: wgpu::Color = wgpu::Color::TRANSPARENT; // depth 0
 
 impl Targets {
@@ -106,7 +109,7 @@ impl Targets {
     }
 }
 
-fn layout_entry(binding: u32, ty: wgpu::BindingType) -> wgpu::BindGroupLayoutEntry {
+pub fn layout_entry(binding: u32, ty: wgpu::BindingType) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
@@ -123,7 +126,7 @@ fn texture_type(sample_type: wgpu::TextureSampleType) -> wgpu::BindingType {
     }
 }
 
-fn buffer_layout(
+pub fn buffer_layout(
     stride: usize,
     step_mode: wgpu::VertexStepMode,
     attributes: &[wgpu::VertexAttribute],
@@ -136,19 +139,19 @@ fn buffer_layout(
 }
 
 /// What tells one pipeline from another.
-struct Kind<'a> {
-    layout: &'a wgpu::PipelineLayout,
-    vs: &'a str,
-    fs: &'a str,
-    buffer: Option<wgpu::VertexBufferLayout<'a>>,
-    topology: wgpu::PrimitiveTopology,
-    cull: Option<wgpu::Face>,
+pub struct Kind<'a> {
+    pub layout: &'a wgpu::PipelineLayout,
+    pub vs: &'a str,
+    pub fs: &'a str,
+    pub buffer: Option<wgpu::VertexBufferLayout<'a>>,
+    pub topology: wgpu::PrimitiveTopology,
+    pub cull: Option<wgpu::Face>,
     /// Comparison with the depth of the faces and whether to replace it.
-    depth: Option<(wgpu::CompareFunction, bool)>,
-    targets: &'a [Option<wgpu::ColorTargetState>],
+    pub depth: Option<(wgpu::CompareFunction, bool)>,
+    pub targets: &'a [Option<wgpu::ColorTargetState>],
 }
 
-fn create_pipeline(
+pub fn create_pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
     kind: Kind,
@@ -342,6 +345,7 @@ impl Gpu {
             &marker_attributes,
             wgpu::PrimitiveTopology::TriangleList,
         );
+        let lit = LitPipelines::new(&device, &shader);
         Ok(Gpu {
             device,
             queue,
@@ -353,6 +357,7 @@ impl Gpu {
             glass,
             lines,
             markers,
+            lit,
         })
     }
 
@@ -411,6 +416,9 @@ impl Gpu {
             .get_or_insert_with(|| group(&self.line_layout, &[camera, view(3, face_depth_view)]));
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        let alpha = frame.uniform(26) & (FLAG_CUTOUT | FLAG_BLEND);
+        self.lit.prepare(&self.device, scene);
+        self.lit.draw_shadows(&self.device, &mut encoder, scene, alpha);
         self.draw_faces(
             &mut encoder,
             frame,
@@ -472,10 +480,11 @@ impl Gpu {
                 },
             })
         };
-        let order = (flags & FLAG_BLEND != 0 && scene.translucent && scene.triangle_count > 0)
+        let back = [12, 13, 14].map(|word| float_at(frame.uniforms, word));
+        let order = (scene.lit.is_none()
+            && flags & FLAG_BLEND != 0 && scene.translucent && scene.triangle_count > 0)
             .then(|| {
-                let order =
-                    scene.far_to_near([12, 13, 14].map(|word| float_at(frame.uniforms, word)));
+                let order = scene.far_to_near(back);
                 let bytes: Vec<u8> = order.iter().flat_map(|i| i.to_le_bytes()).collect();
                 let buffer = scene.blend_indices.get_or_insert_with(|| {
                     self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -488,6 +497,7 @@ impl Gpu {
                 self.queue.write_buffer(buffer, 0, &bytes);
                 buffer.clone()
             });
+        let runs = self.lit.sort(&self.device, &self.queue, scene, flags, back);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: None,
             color_attachments: &[attachment(color, clear), attachment(face_depth, NO_FACE)],
@@ -512,6 +522,9 @@ impl Gpu {
             return;
         };
         pass.set_vertex_buffer(0, triangles.slice(..));
+        if scene.lit.is_some() {
+            return self.lit.draw(&mut pass, scene, flags, &runs);
+        }
         pass.set_pipeline(self.faces.pick(flags));
         pass.draw(0..scene.triangle_count * 3, 0..1);
         if let Some(order) = &order {

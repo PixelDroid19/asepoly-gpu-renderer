@@ -1,10 +1,17 @@
 //! Estimate scene and frame storage across clients sharing one device.
 //! Driver allocations, network buffers and short-lived copies are outside this budget.
 
-use crate::message::{Message, TRIANGLE_BYTES};
+use crate::message::{Message, World};
 use std::sync::Mutex;
 
 const LIMIT: u64 = 1024 * 1024 * 1024;
+
+/// Shadow maps and the depth buffer they share.
+fn shadow_bytes(world: &World) -> u64 {
+    world.lighting.as_ref().filter(|l| l.views > 0).map_or(0, |l| {
+        4 * u64::from(l.map_size) * u64::from(l.map_size) * (u64::from(l.views) + 1)
+    })
+}
 
 pub struct Reservation<'a> {
     used: &'a Mutex<u64>,
@@ -30,7 +37,7 @@ impl<'a> Reservation<'a> {
                 // Centers, depth order and translucent triangle indices.
                 (
                     &mut self.world,
-                    vertices as u64 + 32 * (w.triangles.len() / TRIANGLE_BYTES) as u64,
+                    vertices as u64 + 32 * w.triangle_count() as u64 + shadow_bytes(w),
                 )
             }
             Message::Texture(t) => (

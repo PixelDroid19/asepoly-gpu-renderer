@@ -3,19 +3,33 @@
 //! World: triangle count, 3 vertices each (x, y, z, u, v, light); line count, how many of them come
 //! before the markers, 14 words each (two points, colour, flags, two normals); marker count, 5 words
 //! each (point, colour, flags).
+//! Lit world: the same with light and material for every pixel. Light count, shadow map count, their
+//! side in texels, flags (1: soft shadows), ambient light (r, g, b), 0; the lights and the maps, 16 words
+//! each (see `Light` and `View` in shader.wgsl); triangle count, 3 vertices each (x, y, z, u, v, normal,
+//! colour, material); then lines and markers as above.
 //! Texture: its width and height, then x, y, w, h of the part that follows as RGBA texels.
 //! Frame: width, height, the uniforms (see `Frame` in shader.wgsl), count and indices of the texels
 //! to highlight. It is the only message with an answer: the RGBA pixels.
 
 const WORLD: u32 = 0x5733_444D; // "MD3W"
+const LIT_WORLD: u32 = 0x5333_444D; // "MD3S"
 const TEXTURE: u32 = 0x5433_444D; // "MD3T"
 const FRAME: u32 = 0x4633_444D; // "MD3F"
+
+const POINT: u32 = 1; // the kind of light that looks six ways
 
 pub const MAX_SIZE: u32 = 8192;
 // Preserve wide viewports and 4K output while bounding all per-pixel buffers.
 pub const MAX_PIXELS: u32 = 4096 * 4096;
 pub const UNIFORM_BYTES: usize = 112;
 pub const TRIANGLE_BYTES: usize = 72;
+pub const LIT_TRIANGLE_BYTES: usize = 120;
+pub const MAX_LIGHTS: usize = 8;
+pub const MAX_VIEWS: usize = 16;
+const MAX_MAP: u32 = 4096;
+const RECORD: usize = 64; // of a light or a view
+/// Ambient light, counts, lights and views, as the shader reads them.
+pub const LIGHTING_BYTES: usize = 32 + RECORD * (MAX_LIGHTS + MAX_VIEWS);
 pub const LINE_BYTES: usize = 56;
 pub const MARKER_BYTES: usize = 20;
 
@@ -25,8 +39,17 @@ pub enum Message<'a> {
     Frame(Frame<'a>),
 }
 
+/// The lights of a world and the shadow maps they need.
+pub struct Lighting {
+    pub uniforms: Vec<u8>,
+    pub views: u32,
+    pub map_size: u32,
+}
+
 pub struct World<'a> {
     pub triangles: &'a [u8],
+    /// None: each triangle vertex carries its light and nothing else.
+    pub lighting: Option<Lighting>,
     pub lines: &'a [u8],
     pub lines_before_markers: u32,
     pub markers: &'a [u8],
@@ -46,6 +69,21 @@ pub struct Frame<'a> {
     pub h: u32,
     pub uniforms: &'a [u8],
     pub highlight: Vec<u32>,
+}
+
+impl World<'_> {
+    /// Bytes of one triangle.
+    pub fn stride(&self) -> usize {
+        if self.lighting.is_some() {
+            LIT_TRIANGLE_BYTES
+        } else {
+            TRIANGLE_BYTES
+        }
+    }
+
+    pub fn triangle_count(&self) -> usize {
+        self.triangles.len() / self.stride()
+    }
 }
 
 impl Frame<'_> {
@@ -104,7 +142,11 @@ impl<'a> Reader<'a> {
 pub fn parse(data: &[u8]) -> Result<Message<'_>, String> {
     let mut r = Reader { data, at: 0 };
     let message = match r.u32()? {
-        WORLD => Message::World(parse_world(&mut r)?),
+        WORLD => Message::World(parse_world(&mut r, None)?),
+        LIT_WORLD => {
+            let lighting = parse_lighting(&mut r)?;
+            Message::World(parse_world(&mut r, Some(lighting))?)
+        }
         TEXTURE => Message::Texture(parse_texture(&mut r)?),
         FRAME => Message::Frame(parse_frame(&mut r)?),
         other => return Err(format!("unknown message {other:#x}")),
@@ -115,9 +157,54 @@ pub fn parse(data: &[u8]) -> Result<Message<'_>, String> {
     Ok(message)
 }
 
-fn parse_world<'a>(r: &mut Reader<'a>) -> Result<World<'a>, String> {
+fn parse_lighting(r: &mut Reader) -> Result<Lighting, String> {
+    let (lights, views, map_size, flags) = (r.u32()?, r.u32()?, r.u32()?, r.u32()?);
+    if lights as usize > MAX_LIGHTS || views as usize > MAX_VIEWS {
+        return Err("too many lights".into());
+    }
+    if map_size == 0 || map_size > MAX_MAP {
+        return Err("bad shadow map size".into());
+    }
+    let ambient = r.bytes(16)?;
+    let light_bytes = r.records(lights, RECORD)?;
+    let view_bytes = r.records(views, RECORD)?;
+    let finite = |bytes: &[u8], words: usize| (0..words).all(|i| float_at(bytes, i).is_finite());
+    let maps_exist = |light: &[u8]| {
+        let (kind, first) = (word_at(light, 12), word_at(light, 13) as i32);
+        let needed = if kind == POINT { 6 } else { 1 };
+        kind <= 2 && (first < 0 || first as u32 + needed <= views)
+    };
+    if !finite(ambient, 4)
+        || light_bytes
+            .chunks_exact(RECORD)
+            .any(|l| !finite(l, 12) || !maps_exist(l))
+        || view_bytes.chunks_exact(RECORD).any(|v| !finite(v, 16))
+    {
+        return Err("invalid lights".into());
+    }
+    let mut uniforms = Vec::with_capacity(LIGHTING_BYTES);
+    uniforms.extend_from_slice(ambient);
+    for word in [lights, map_size, flags & 1, 0] {
+        uniforms.extend_from_slice(&word.to_le_bytes());
+    }
+    uniforms.extend_from_slice(light_bytes);
+    uniforms.resize(32 + RECORD * MAX_LIGHTS, 0);
+    uniforms.extend_from_slice(view_bytes);
+    uniforms.resize(LIGHTING_BYTES, 0);
+    Ok(Lighting {
+        uniforms,
+        views,
+        map_size,
+    })
+}
+
+fn parse_world<'a>(r: &mut Reader<'a>, lighting: Option<Lighting>) -> Result<World<'a>, String> {
     let n = r.u32()?;
-    let triangles = r.records(n, TRIANGLE_BYTES)?;
+    let (stride, words) = match lighting {
+        Some(_) => (LIT_TRIANGLE_BYTES, 8), // colour and material are not floats
+        None => (TRIANGLE_BYTES, 6),
+    };
+    let triangles = r.records(n, stride)?;
     let (n, lines_before_markers) = (r.u32()?, r.u32()?);
     if lines_before_markers > n {
         return Err("marker position past the lines".into());
@@ -127,10 +214,8 @@ fn parse_world<'a>(r: &mut Reader<'a>) -> Result<World<'a>, String> {
     let markers = r.records(n, MARKER_BYTES)?;
     let invalid = |bytes: &[u8], words: usize| (0..words).any(|i| !float_at(bytes, i).is_finite());
     if triangles
-        .as_chunks::<TRIANGLE_BYTES>()
-        .0
-        .iter()
-        .any(|t| invalid(t, 18))
+        .chunks_exact(stride / 3)
+        .any(|vertex| invalid(vertex, words))
         || lines
             .as_chunks::<LINE_BYTES>()
             .0
@@ -146,6 +231,7 @@ fn parse_world<'a>(r: &mut Reader<'a>) -> Result<World<'a>, String> {
     }
     Ok(World {
         triangles,
+        lighting,
         lines,
         lines_before_markers,
         markers,
@@ -230,6 +316,17 @@ mod tests {
         assert!(parse(&words(&[1, 2, 3])).is_err());
         assert!(parse(&words(&[WORLD, 1, 0, 0, 0])).is_err());
         assert!(parse(&words(&[WORLD, 0, 0, 1, 0])).is_err());
+        let mut lit = vec![LIT_WORLD, 1, 1, 64, 0, 0, 0, 0, 0];
+        lit.extend([0; 32]);
+        lit.extend([0, 0, 0, 0]);
+        assert!(parse(&words(&lit)).is_ok());
+        lit[9 + 12] = POINT; // needs six maps and has one
+        assert!(parse(&words(&lit)).is_err());
+        lit[9 + 13] = u32::MAX; // none
+        assert!(parse(&words(&lit)).is_ok());
+        lit[1] = 9;
+        assert!(parse(&words(&lit)).is_err());
+        assert!(parse(&words(&[LIT_WORLD, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])).is_err());
         assert!(parse(&words(&[TEXTURE, 2, 2, 1, 1, 2, 2])).is_err());
         assert!(parse(&words(&[FRAME, 0, 5])).is_err());
         assert!(parse(&words(&[WORLD, 0, 0, 0, 0, 9])).is_err());
