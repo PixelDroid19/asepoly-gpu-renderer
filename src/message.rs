@@ -176,9 +176,15 @@ fn parse_lighting(r: &mut Reader) -> Result<Lighting, String> {
     };
     if !finite(ambient, 4)
         || light_bytes
-            .chunks_exact(RECORD)
+            .as_chunks::<RECORD>()
+            .0
+            .iter()
             .any(|l| !finite(l, 12) || !maps_exist(l))
-        || view_bytes.chunks_exact(RECORD).any(|v| !finite(v, 16))
+        || view_bytes
+            .as_chunks::<RECORD>()
+            .0
+            .iter()
+            .any(|v| !finite(v, 16))
     {
         return Err("invalid lights".into());
     }
