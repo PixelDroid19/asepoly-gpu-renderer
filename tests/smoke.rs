@@ -3,6 +3,7 @@
 use rand::random;
 use std::net::{TcpListener, TcpStream};
 use std::process::{Child, Command};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use tungstenite::stream::MaybeTlsStream;
@@ -14,6 +15,16 @@ const SIZE: u32 = 64;
 const PERSPECTIVE_AND_BOTH_SIDES: u32 = 2 | 16;
 const BACKGROUND: u32 = 0xFF33_2211;
 const RED: u32 = 0xFF00_00FF;
+
+/// Held by the tests that open a device in this process. The program opens one, and the software adapter of
+/// Windows (d3d10warp.dll 10.0.26100) can crash when several of a process draw lit worlds at the same time.
+static DEVICE: Mutex<()> = Mutex::new(());
+
+fn only_device() -> MutexGuard<'static, ()> {
+    DEVICE
+        .lock()
+        .unwrap_or_else(|failed_test| failed_test.into_inner())
+}
 
 struct Program(Child);
 
@@ -176,6 +187,7 @@ fn draws_a_textured_triangle() {
 
 #[test]
 fn embedded_clients_reuse_geometry_and_apply_texture_patches_independently() {
+    let _device = only_device();
     let renderer = model3d_gpu::Renderer::new().unwrap();
     let mut a = renderer.client();
     let mut b = renderer.client();
@@ -202,6 +214,7 @@ fn embedded_clients_reuse_geometry_and_apply_texture_patches_independently() {
 
 #[test]
 fn translucent_frames_survive_repeated_draws_and_world_changes() {
+    let _device = only_device();
     let renderer = model3d_gpu::Renderer::new().unwrap();
     let mut client = renderer.client();
     let texture = message(&[0x5433_444D, 1, 1, 0, 0, 1, 1, 0x8000_00FF]);
@@ -245,6 +258,7 @@ fn lit_worlds_shade_every_pixel_and_refuse_bad_lights() {
     const OPAQUE: u32 = 255 << 8;
     const UNLIT: u32 = 8;
     const NO_MAP: u32 = u32::MAX;
+    let _device = only_device();
     let renderer = model3d_gpu::Renderer::new().unwrap();
     let mut client = renderer.client();
     let white = message(&[0x5433_444D, 1, 1, 0, 0, 1, 1, u32::MAX]);
@@ -264,4 +278,29 @@ fn lit_worlds_shade_every_pixel_and_refuse_bad_lights() {
     ] {
         assert!(client.submit(&bad).is_err());
     }
+}
+
+#[test]
+fn clients_draw_lit_worlds_at_the_same_time() {
+    const OPAQUE: u32 = 255 << 8;
+    const NO_MAP: u32 = u32::MAX;
+    let _device = only_device();
+    let renderer = model3d_gpu::Renderer::new().unwrap();
+    std::thread::scope(|threads| {
+        for towards in [1.0, -1.0, 1.0, -1.0] {
+            let mut client = renderer.client();
+            threads.spawn(move || {
+                let white = message(&[0x5433_444D, 1, 1, 0, 0, 1, 1, u32::MAX]);
+                client.submit(&white.into_data()).unwrap();
+                for _ in 0..20 {
+                    let world = lit_world(towards, 0, NO_MAP, OPAQUE);
+                    client.submit(&world).unwrap();
+                    let pixels = client.submit(&frame().into_data()).unwrap().unwrap();
+                    let red = pixels[((SIZE / 2 * SIZE + SIZE / 2) * 4) as usize];
+                    let expected = if towards > 0.0 { 191 } else { 64 };
+                    assert!(red.abs_diff(expected) <= 1, "{red} instead of {expected}");
+                }
+            });
+        }
+    });
 }
