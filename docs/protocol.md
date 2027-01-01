@@ -1,6 +1,6 @@
 # Local rendering protocol
 
-For versions 0.2.1 through 0.2.3, select a free local port above 1023 and generate two
+For versions 0.2.1 through 0.3.0, select a free local port above 1023 and generate two
 independent random 128-bit values encoded as 32 lowercase hex digits each.
 Set `MODEL3D_SESSION` in the child environment to `port:client:server` for
 0.2.2. Clients that also target 0.2.1 can set `ASEPOLY_SESSION` instead.
@@ -53,6 +53,31 @@ still need a count.
 Line flags are depth test (1), dashed (2) and silhouette (4). Set unused fields
 to zero. Success produces no response.
 
+## MD3S — replace geometry, with light for every pixel
+
+Since 0.3.0. It takes the place of `MD3W`, and either one replaces the geometry of the other.
+
+1. Light count (0–8), shadow map count (0–16), side of the maps in texels (1–4096) and flags (1: soft
+   shadows), then four floats: ambient red, green, blue and a zero.
+2. The lights, 16 words each.
+3. The shadow maps, 16 floats each: three rows of four that take a point to its place on the map (0–1 from
+   the top left, times the depth in perspective) and to its depth, then near, far, what one texel
+   covers (at depth 1 in perspective) and 1 for perspective or 0.
+4. Triangle count, then three vertices per triangle. Each vertex has eight floats `x y z u v nx ny nz`,
+   its colour (RGBA, multiplies the texture) and its material.
+5. Lines and markers as in `MD3W`.
+
+| Words of a light | Type | Data |
+| --- | --- | --- |
+| 0–3 | float | Position XYZ, range |
+| 4–7 | float | Direction XYZ, cosine of the outer cone. A sun gives the way towards it, a spot the way it shines |
+| 8–11 | float | Red, green and blue times the strength, cosine of the inner cone |
+| 12–15 | integer | Kind (0 sun, 1 point, 2 spot), its first shadow map or −1, two zeros. A point light needs six maps |
+
+A material has the blend in bits 0–2 (0 none, 1 cover, 2 add, 3 multiply, 4 subtract), no light in bit 3,
+both sides in bit 4 and the opacity in bits 8–15. The renderer draws the shadow maps itself when
+the geometry changes. Success produces no response.
+
 ## MD3T — update texture
 
 Send the full texture width and height, then the patch's x, y, width and height
@@ -75,7 +100,10 @@ Send width and height, then the following 28 words in order.
 | 24–27 | unsigned | Marker size (0–64 pixels), highlight colour, feature flags, line width |
 
 Combine floor (1), perspective (2), alpha cutout (4), alpha blending (8)
-and double-sided faces (16) as needed. Use an integer line width from 1 to 16.
+and double-sided faces (16) as needed. After an `MD3S` there are also textures without
+perspective (32), dither (64), light at the vertices (128) and faces in the order they came,
+without depth (256). Bits 12–15 hold the bits of each colour channel and bits 16–23 the pixels
+that vertices snap to, both 0 for none. Use an integer line width from 1 to 16.
 Finish with a count and that many unsigned texel indices to highlight
 (`y * texture_width + x`). Send zero to clear the selection.
 

@@ -8,9 +8,13 @@ const LIMIT: u64 = 1024 * 1024 * 1024;
 
 /// Shadow maps and the depth buffer they share.
 fn shadow_bytes(world: &World) -> u64 {
-    world.lighting.as_ref().filter(|l| l.views > 0).map_or(0, |l| {
-        4 * u64::from(l.map_size) * u64::from(l.map_size) * (u64::from(l.views) + 1)
-    })
+    world
+        .lighting
+        .as_ref()
+        .filter(|l| l.views > 0)
+        .map_or(0, |l| {
+            4 * u64::from(l.map_size) * u64::from(l.map_size) * (u64::from(l.views) + 1)
+        })
 }
 
 pub struct Reservation<'a> {

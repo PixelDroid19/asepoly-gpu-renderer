@@ -1,8 +1,7 @@
 //! Drawing of worlds with light and material for every pixel: their shadow maps, then their faces.
 
 use crate::gpu::{
-    buffer_layout, create_pipeline, layout_entry, Kind, COLOR_FORMAT, DEPTH_FORMAT,
-    FACE_DEPTH_FORMAT, FLAG_BLEND,
+    buffer_layout, create_pipeline, layout_entry, Kind, COLOR_FORMAT, FACE_DEPTH_FORMAT, FLAG_BLEND,
 };
 use crate::message::LIT_TRIANGLE_BYTES;
 use crate::scene::{Run, Scene};

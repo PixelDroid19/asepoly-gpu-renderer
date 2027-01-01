@@ -223,3 +223,45 @@ fn translucent_frames_survive_repeated_draws_and_world_changes() {
         assert!(red > 17 && red < 255);
     }
 }
+
+/// The triangle of `world` with one light; `towards`: the z of the way to the sun.
+fn lit_world(towards: f32, kind: u32, view: u32, material: u32) -> Vec<u8> {
+    let mut words = vec![0x5333_444D, 1, 0, 64, 0];
+    words.extend(floats([0.25, 0.25, 0.25, 0.0]));
+    words.extend(floats([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, towards, 0.0]));
+    words.extend(floats([0.5, 0.5, 0.5, 0.0]));
+    words.extend([kind, view, 0, 0]);
+    words.push(1);
+    for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (0.0, 1.0)] {
+        words.extend(floats([x, y, 0.0, 0.5, 0.5, 0.0, 0.0, 1.0]));
+        words.extend([u32::MAX, material]);
+    }
+    words.extend([0, 0, 0]); // no lines, no markers
+    message(&words).into_data().to_vec()
+}
+
+#[test]
+fn lit_worlds_shade_every_pixel_and_refuse_bad_lights() {
+    const OPAQUE: u32 = 255 << 8;
+    const UNLIT: u32 = 8;
+    const NO_MAP: u32 = u32::MAX;
+    let renderer = model3d_gpu::Renderer::new().unwrap();
+    let mut client = renderer.client();
+    let white = message(&[0x5433_444D, 1, 1, 0, 0, 1, 1, u32::MAX]);
+    client.submit(&white.into_data()).unwrap();
+    let mut red_of = |world: Vec<u8>| {
+        client.submit(&world).unwrap();
+        let pixels = client.submit(&frame().into_data()).unwrap().unwrap();
+        pixels[((SIZE / 2 * SIZE + SIZE / 2) * 4) as usize]
+    };
+    assert!(red_of(lit_world(1.0, 0, NO_MAP, OPAQUE)).abs_diff(191) <= 1);
+    assert!(red_of(lit_world(-1.0, 0, NO_MAP, OPAQUE)).abs_diff(64) <= 1);
+    assert_eq!(red_of(lit_world(-1.0, 0, NO_MAP, OPAQUE | UNLIT)), 255);
+    for bad in [
+        lit_world(f32::NAN, 0, NO_MAP, OPAQUE),
+        lit_world(1.0, 3, NO_MAP, OPAQUE),
+        lit_world(1.0, 0, 0, OPAQUE), // a map that is not there
+    ] {
+        assert!(client.submit(&bad).is_err());
+    }
+}

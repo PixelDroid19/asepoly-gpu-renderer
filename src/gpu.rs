@@ -418,7 +418,8 @@ impl Gpu {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let alpha = frame.uniform(26) & (FLAG_CUTOUT | FLAG_BLEND);
         self.lit.prepare(&self.device, scene);
-        self.lit.draw_shadows(&self.device, &mut encoder, scene, alpha);
+        self.lit
+            .draw_shadows(&self.device, &mut encoder, scene, alpha);
         self.draw_faces(
             &mut encoder,
             frame,
@@ -482,7 +483,9 @@ impl Gpu {
         };
         let back = [12, 13, 14].map(|word| float_at(frame.uniforms, word));
         let order = (scene.lit.is_none()
-            && flags & FLAG_BLEND != 0 && scene.translucent && scene.triangle_count > 0)
+            && flags & FLAG_BLEND != 0
+            && scene.translucent
+            && scene.triangle_count > 0)
             .then(|| {
                 let order = scene.far_to_near(back);
                 let bytes: Vec<u8> = order.iter().flat_map(|i| i.to_le_bytes()).collect();
