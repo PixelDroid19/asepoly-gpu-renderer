@@ -581,12 +581,24 @@ impl Gpu {
             line_vertices,
             0..scene.lines_before_markers,
         );
+        draw(
+            &self.lines,
+            &scene.tail,
+            line_vertices,
+            0..scene.tail_before_markers,
+        );
         draw(&self.markers, &scene.markers, 6, 0..scene.marker_count);
         draw(
             &self.lines,
             &scene.lines,
             line_vertices,
             scene.lines_before_markers..scene.line_count,
+        );
+        draw(
+            &self.lines,
+            &scene.tail,
+            line_vertices,
+            scene.tail_before_markers..scene.tail_count,
         );
     }
 

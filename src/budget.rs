@@ -1,7 +1,7 @@
 //! Estimate scene and frame storage across clients sharing one device.
 //! Driver allocations, network buffers and short-lived copies are outside this budget.
 
-use crate::message::{Message, World};
+use crate::message::{Message, World, LINE_BYTES, MARKER_BYTES};
 use std::sync::Mutex;
 
 const LIMIT: u64 = 1024 * 1024 * 1024;
@@ -20,6 +20,7 @@ fn shadow_bytes(world: &World) -> u64 {
 pub struct Reservation<'a> {
     used: &'a Mutex<u64>,
     world: u64,
+    tail: u64,
     texture: u64,
     frame: u64,
 }
@@ -29,6 +30,7 @@ impl<'a> Reservation<'a> {
         Self {
             used,
             world: 0,
+            tail: 0,
             texture: 0,
             frame: 0,
         }
@@ -38,12 +40,15 @@ impl<'a> Reservation<'a> {
         let (slot, bytes) = match msg {
             Message::World(w) => {
                 let vertices = w.triangles.len() + w.lines.len() + w.markers.len();
-                // Centers, depth order and translucent triangle indices.
+                // Centers, reach, depth order and translucent triangle indices; reach of the rest.
+                let triangles = 32 * w.triangle_count() as u64;
+                let rest = w.lines.len() / LINE_BYTES + w.markers.len() / MARKER_BYTES;
                 (
                     &mut self.world,
-                    vertices as u64 + 32 * w.triangle_count() as u64 + shadow_bytes(w),
+                    vertices as u64 + triangles + 4 * rest as u64 + shadow_bytes(w),
                 )
             }
+            Message::Patch(p) => (&mut self.tail, p.tail.len() as u64),
             Message::Texture(t) => (
                 &mut self.texture,
                 6 * u64::from(t.size.0) * u64::from(t.size.1),
@@ -63,6 +68,9 @@ impl<'a> Reservation<'a> {
         }
         *total = next;
         *slot = bytes;
+        if matches!(msg, Message::World(_)) {
+            *total -= std::mem::take(&mut self.tail); // the new world has all of its lines
+        }
         Ok(())
     }
 }
@@ -70,7 +78,7 @@ impl<'a> Reservation<'a> {
 impl Drop for Reservation<'_> {
     fn drop(&mut self) {
         let mut total = self.used.lock().unwrap_or_else(|e| e.into_inner());
-        *total -= self.world + self.texture + self.frame;
+        *total -= self.world + self.tail + self.texture + self.frame;
     }
 }
 

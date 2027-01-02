@@ -7,12 +7,17 @@
 //! side in texels, flags (1: soft shadows), ambient light (r, g, b), 0; the lights and the maps, 16 words
 //! each (see `Light` and `View` in shader.wgsl); triangle count, 3 vertices each (x, y, z, u, v, normal,
 //! colour, material); then lines and markers as above.
+//! Patch: the records of the last world that have other data, see `Patch`. The ones of a lit world have no
+//! triangles among them. Triangle count, run count, first record and length of each run, the triangles of the runs; how many lines stay, runs and
+//! lines the same way, then the lines after them: count, how many of them come before the markers, records;
+//! marker count, runs and markers the same way.
 //! Texture: its width and height, then x, y, w, h of the part that follows as RGBA texels.
 //! Frame: width, height, the uniforms (see `Frame` in shader.wgsl), count and indices of the texels
 //! to highlight. It is the only message with an answer: the RGBA pixels.
 
 const WORLD: u32 = 0x5733_444D; // "MD3W"
 const LIT_WORLD: u32 = 0x5333_444D; // "MD3S"
+const PATCH: u32 = 0x5033_444D; // "MD3P"
 const TEXTURE: u32 = 0x5433_444D; // "MD3T"
 const FRAME: u32 = 0x4633_444D; // "MD3F"
 
@@ -35,6 +40,7 @@ pub const MARKER_BYTES: usize = 20;
 
 pub enum Message<'a> {
     World(World<'a>),
+    Patch(Patch<'a>),
     Texture(TexturePart<'a>),
     Frame(Frame<'a>),
 }
@@ -53,6 +59,25 @@ pub struct World<'a> {
     pub lines: &'a [u8],
     pub lines_before_markers: u32,
     pub markers: &'a [u8],
+}
+
+/// Consecutive records that take the place of the ones from `first` on.
+pub struct Run<'a> {
+    pub first: usize,
+    pub records: &'a [u8],
+}
+
+/// What changes in a world that is already here, with the same triangles and markers. The lines after the
+/// first `lines_kept` are all replaced by `tail`.
+pub struct Patch<'a> {
+    pub triangle_count: u32,
+    pub triangles: Vec<Run<'a>>,
+    pub lines_kept: u32,
+    pub lines: Vec<Run<'a>>,
+    pub tail: &'a [u8],
+    pub tail_before_markers: u32,
+    pub marker_count: u32,
+    pub markers: Vec<Run<'a>>,
 }
 
 pub struct TexturePart<'a> {
@@ -147,6 +172,7 @@ pub fn parse(data: &[u8]) -> Result<Message<'_>, String> {
             let lighting = parse_lighting(&mut r)?;
             Message::World(parse_world(&mut r, Some(lighting))?)
         }
+        PATCH => Message::Patch(parse_patch(&mut r)?),
         TEXTURE => Message::Texture(parse_texture(&mut r)?),
         FRAME => Message::Frame(parse_frame(&mut r)?),
         other => return Err(format!("unknown message {other:#x}")),
@@ -168,7 +194,6 @@ fn parse_lighting(r: &mut Reader) -> Result<Lighting, String> {
     let ambient = r.bytes(16)?;
     let light_bytes = r.records(lights, RECORD)?;
     let view_bytes = r.records(views, RECORD)?;
-    let finite = |bytes: &[u8], words: usize| (0..words).all(|i| float_at(bytes, i).is_finite());
     let maps_exist = |light: &[u8]| {
         let (kind, first) = (word_at(light, 12), word_at(light, 13) as i32);
         let needed = if kind == POINT { 6 } else { 1 };
@@ -204,6 +229,25 @@ fn parse_lighting(r: &mut Reader) -> Result<Lighting, String> {
     })
 }
 
+fn finite(bytes: &[u8], words: usize) -> bool {
+    (0..words).all(|i| float_at(bytes, i).is_finite())
+}
+
+/// stride: bytes of a triangle; words: floats at the start of each of its vertices.
+fn valid_triangles(data: &[u8], stride: usize, words: usize) -> bool {
+    data.chunks_exact(stride / 3).all(|v| finite(v, words))
+}
+
+fn valid_lines(data: &[u8]) -> bool {
+    let lines = data.as_chunks::<LINE_BYTES>().0;
+    lines.iter().all(|l| finite(l, 6) && finite(&l[32..], 6))
+}
+
+fn valid_markers(data: &[u8]) -> bool {
+    let markers = data.as_chunks::<MARKER_BYTES>().0;
+    markers.iter().all(|m| finite(m, 3))
+}
+
 fn parse_world<'a>(r: &mut Reader<'a>, lighting: Option<Lighting>) -> Result<World<'a>, String> {
     let n = r.u32()?;
     let (stride, words) = match lighting {
@@ -218,20 +262,7 @@ fn parse_world<'a>(r: &mut Reader<'a>, lighting: Option<Lighting>) -> Result<Wor
     let lines = r.records(n, LINE_BYTES)?;
     let n = r.u32()?;
     let markers = r.records(n, MARKER_BYTES)?;
-    let invalid = |bytes: &[u8], words: usize| (0..words).any(|i| !float_at(bytes, i).is_finite());
-    if triangles
-        .chunks_exact(stride / 3)
-        .any(|vertex| invalid(vertex, words))
-        || lines
-            .as_chunks::<LINE_BYTES>()
-            .0
-            .iter()
-            .any(|l| invalid(l, 6) || invalid(&l[32..], 6))
-        || markers
-            .as_chunks::<MARKER_BYTES>()
-            .0
-            .iter()
-            .any(|m| invalid(m, 3))
+    if !valid_triangles(triangles, stride, words) || !valid_lines(lines) || !valid_markers(markers)
     {
         return Err("invalid world coordinates".into());
     }
@@ -240,6 +271,61 @@ fn parse_world<'a>(r: &mut Reader<'a>, lighting: Option<Lighting>) -> Result<Wor
         lighting,
         lines,
         lines_before_markers,
+        markers,
+    })
+}
+
+/// The runs of a list with `total` records, in order and without a record in two of them.
+fn parse_runs<'a>(r: &mut Reader<'a>, total: u32, stride: usize) -> Result<Vec<Run<'a>>, String> {
+    let n = r.u32()?;
+    let table = r.records(n, 8)?;
+    let mut runs = Vec::with_capacity(n as usize);
+    let mut free = 0;
+    for i in 0..n as usize {
+        let (first, count) = (word_at(table, 2 * i), word_at(table, 2 * i + 1));
+        let end = first.checked_add(count).filter(|&end| end <= total);
+        let end = end.ok_or("run past the end of its list")?;
+        if count == 0 || first < free {
+            return Err("empty or repeated run".into());
+        }
+        free = end;
+        runs.push(Run {
+            first: first as usize,
+            records: r.records(count, stride)?,
+        });
+    }
+    Ok(runs)
+}
+
+fn parse_patch<'a>(r: &mut Reader<'a>) -> Result<Patch<'a>, String> {
+    let triangle_count = r.u32()?;
+    let triangles = parse_runs(r, triangle_count, TRIANGLE_BYTES)?;
+    let lines_kept = r.u32()?;
+    let lines = parse_runs(r, lines_kept, LINE_BYTES)?;
+    let (n, tail_before_markers) = (r.u32()?, r.u32()?);
+    if tail_before_markers > n {
+        return Err("marker position past the lines".into());
+    }
+    let tail = r.records(n, LINE_BYTES)?;
+    let marker_count = r.u32()?;
+    let markers = parse_runs(r, marker_count, MARKER_BYTES)?;
+    if !triangles
+        .iter()
+        .all(|run| valid_triangles(run.records, TRIANGLE_BYTES, 6))
+        || !lines.iter().all(|run| valid_lines(run.records))
+        || !valid_lines(tail)
+        || !markers.iter().all(|run| valid_markers(run.records))
+    {
+        return Err("invalid world coordinates".into());
+    }
+    Ok(Patch {
+        triangle_count,
+        triangles,
+        lines_kept,
+        lines,
+        tail,
+        tail_before_markers,
+        marker_count,
         markers,
     })
 }
@@ -344,5 +430,52 @@ mod tests {
             parse(&words(&[TEXTURE, 2, 2, 1, 1, 1, 1, 7])),
             Ok(Message::Texture(_))
         ));
+    }
+
+    #[test]
+    fn refuses_patches_that_do_not_add_up() {
+        let words = |list: &[u32]| {
+            list.iter()
+                .flat_map(|w| w.to_le_bytes())
+                .collect::<Vec<u8>>()
+        };
+        // two triangles of four, no lines, two markers of five in two runs
+        let patch = |triangles: [u32; 2], first: [u32; 2], second: [u32; 2], before: u32| {
+            let mut list = vec![PATCH, 4, 1, triangles[0], triangles[1]];
+            list.extend([0; 2 * 18]);
+            list.extend([0, 0, 1, before]);
+            list.extend([0; 14]);
+            list.extend([5, 2, first[0], first[1], second[0], second[1]]);
+            list.extend([0; 2 * 5]);
+            list
+        };
+        let good = patch([2, 2], [0, 1], [4, 1], 1);
+        let bytes = words(&good);
+        let Ok(Message::Patch(parsed)) = parse(&bytes) else {
+            panic!("a good patch is refused");
+        };
+        assert_eq!(parsed.triangles[0].first, 2);
+        assert_eq!(parsed.triangles[0].records.len(), 2 * TRIANGLE_BYTES);
+        assert_eq!(parsed.markers[1].first, 4);
+        for bad in [
+            patch([3, 2], [0, 1], [4, 1], 1),
+            patch([u32::MAX, 2], [0, 1], [4, 1], 1),
+            patch([2, 2], [0, 1], [0, 1], 1),
+            patch([2, 2], [4, 1], [0, 1], 1),
+            patch([2, 2], [0, 0], [3, 2], 1),
+            patch([2, 2], [0, 1], [5, 1], 1),
+            patch([2, 2], [0, 1], [4, 1], 2),
+        ] {
+            assert!(parse(&words(&bad)).is_err());
+        }
+        for (at, _) in good.iter().enumerate() {
+            assert!(parse(&words(&good[..at])).is_err());
+        }
+        for at in [5, 5 + 36 + 4, good.len() - 5] {
+            let mut bad = good.clone();
+            bad[at] = f32::NAN.to_bits();
+            assert!(parse(&words(&bad)).is_err());
+        }
+        assert!(parse(&words(&[PATCH, 1, u32::MAX])).is_err());
     }
 }

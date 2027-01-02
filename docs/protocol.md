@@ -1,6 +1,6 @@
 # Local rendering protocol
 
-For versions 0.2.1 through 0.3.0, select a free local port above 1023 and generate two
+For versions 0.2.1 through 0.4.0, select a free local port above 1023 and generate two
 independent random 128-bit values encoded as 32 lowercase hex digits each.
 Set `MODEL3D_SESSION` in the child environment to `port:client:server` for
 0.2.2. Clients that also target 0.2.1 can set `ASEPOLY_SESSION` instead.
@@ -19,6 +19,8 @@ With a known 0.2.2 or newer executable, optionally send the text message
 `capabilities` after authentication. The response is a space-separated list
 of key/value pairs, for example
 `protocol=1 version=0.2.2 max_side=8192 max_pixels=16777216 max_message=67108992 patches=1`.
+Keys show what a version adds: `patches=1` for parts of a texture, `lights=1` for `MD3S` and
+`world_patches=1` for `MD3P`.
 Older versions ignore text after authentication, so skip this query for
 legacy clients or when the executable version is unknown.
 
@@ -77,6 +79,27 @@ Since 0.3.0. It takes the place of `MD3W`, and either one replaces the geometry 
 A material has the blend in bits 0–2 (0 none, 1 cover, 2 add, 3 multiply, 4 subtract), no light in bit 3,
 both sides in bit 4 and the opacity in bits 8–15. The renderer draws the shadow maps itself when
 the geometry changes. Success produces no response.
+
+## MD3P — change a part of the geometry
+
+Since 0.4.0. It corrects the last `MD3W` or `MD3S` in place, with the patches sent after it, so that a small
+edit of a large mesh does not send all of it again. The number of triangles and of markers stays. Send the
+whole geometry when either of them changes. After an `MD3S` a patch has lines and markers, but no runs of
+triangles: their light and their shadows need the whole message.
+
+1. Triangle count, the same as in the world, then the runs of triangles that change.
+2. How many lines stay, counted from the first one, then the runs of them that change. It can be less than the
+   lines of the last whole geometry, never more.
+3. Line count and the number of lines drawn before markers, then the lines. They come after the ones that
+   stay, and take the place of all the others, the ones over the markers included.
+4. Marker count, the same as in the world, then the runs of markers that change.
+
+The runs of a list are a count, then the first record and the number of records of each one (two words), then the
+records of all of them, as in `MD3W`. Send them in order, without empty runs and without a record
+in two of them. Every run is a separate upload, so join the ones with a small gap between them.
+
+The image is the one that the whole geometry with the same data gives. A patch that does not fit the world returns an
+error and changes nothing. Success produces no response.
 
 ## MD3T — update texture
 

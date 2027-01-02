@@ -3,7 +3,8 @@
 use wgpu::util::DeviceExt;
 
 use crate::message::{
-    float_at, word_at, Lighting, TexturePart, World, LIGHTING_BYTES, LINE_BYTES, MARKER_BYTES,
+    float_at, word_at, Lighting, Patch, Run, TexturePart, World, LIGHTING_BYTES, LINE_BYTES,
+    MARKER_BYTES, TRIANGLE_BYTES,
 };
 
 pub struct Scene {
@@ -17,9 +18,14 @@ pub struct Scene {
     pub lit: Option<Lit>,
     /// Largest coordinate of the world, which bounds its depth.
     pub extent: f32,
+    reach: Reach,
     pub lines: Option<wgpu::Buffer>,
     pub line_count: u32,
     pub lines_before_markers: u32,
+    /// The lines after the ones of `lines` since the last patch.
+    pub tail: Option<wgpu::Buffer>,
+    pub tail_count: u32,
+    pub tail_before_markers: u32,
     pub markers: Option<wgpu::Buffer>,
     pub marker_count: u32,
     pub texture: wgpu::Texture,
@@ -111,7 +117,7 @@ impl Lit {
 }
 
 /// Triangles that are drawn together, in order, with the same way of covering what is behind.
-pub struct Run {
+pub struct BlendRun {
     pub blend: u8,
     pub indices: std::ops::Range<u32>,
 }
@@ -172,6 +178,76 @@ fn write_texels(
 const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Uint;
 const MASK: wgpu::TextureFormat = wgpu::TextureFormat::R8Uint;
 
+/// Largest coordinate of each record of the world, so that a patch leaves the extent of a full one.
+#[derive(Default)]
+struct Reach {
+    triangles: Vec<f32>,
+    lines: Vec<f32>,
+    tail: f32,
+    markers: Vec<f32>,
+}
+
+impl Reach {
+    /// The largest of all, without the lines after the first `lines`; not less than a small scene has.
+    fn most(&self, lines: usize) -> f32 {
+        let lists = [&self.triangles, &self.lines[..lines], &self.markers];
+        largest(lists.into_iter().flatten().copied())
+            .max(self.tail)
+            .max(4.0)
+    }
+}
+
+fn largest(values: impl Iterator<Item = f32>) -> f32 {
+    values.fold(0.0, f32::max)
+}
+
+/// Largest coordinate in the first words of a record.
+fn reach(record: &[u8], words: usize) -> f32 {
+    largest((0..words).map(|i| float_at(record, i).abs()))
+}
+
+fn triangle_reach(triangle: &[u8]) -> f32 {
+    let vertices = triangle.chunks_exact(triangle.len() / 3);
+    largest(vertices.map(|v| reach(v, 3)))
+}
+
+fn center(triangle: &[u8]) -> [f32; 3] {
+    let words = triangle.len() / 12; // of a vertex
+    let corner = |axis: usize, k: usize| float_at(triangle, k * words + axis);
+    [0, 1, 2].map(|axis| (corner(axis, 0) + corner(axis, 1) + corner(axis, 2)) / 3.0)
+}
+
+fn update_reach(list: &mut [f32], runs: &[Run], stride: usize, words: usize) {
+    for run in runs {
+        for (i, record) in run.records.chunks_exact(stride).enumerate() {
+            list[run.first + i] = reach(record, words);
+        }
+    }
+}
+
+/// Puts `data` in the buffer, in another one when its size changes.
+fn fill(device: &wgpu::Device, queue: &wgpu::Queue, slot: &mut Option<wgpu::Buffer>, data: &[u8]) {
+    if data.is_empty() {
+        *slot = None;
+    } else if let Some(buffer) = slot.as_ref().filter(|b| b.size() == data.len() as u64) {
+        queue.write_buffer(buffer, 0, data);
+    } else {
+        *slot = Some(
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: None,
+                contents: data,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            }),
+        );
+    }
+}
+
+fn write_runs(queue: &wgpu::Queue, buffer: &Option<wgpu::Buffer>, runs: &[Run], stride: usize) {
+    for (buffer, run) in buffer.iter().flat_map(|b| runs.iter().map(move |r| (b, r))) {
+        queue.write_buffer(buffer, (run.first * stride) as u64, run.records);
+    }
+}
+
 impl Scene {
     pub fn new(device: &wgpu::Device) -> Self {
         Scene {
@@ -182,9 +258,13 @@ impl Scene {
             blends: Vec::new(),
             lit: None,
             extent: 1.0,
+            reach: Reach::default(),
             lines: None,
             line_count: 0,
             lines_before_markers: 0,
+            tail: None,
+            tail_count: 0,
+            tail_before_markers: 0,
             markers: None,
             marker_count: 0,
             texture: uint_texture(device, (1, 1), COLOR),
@@ -204,71 +284,73 @@ impl Scene {
     }
 
     pub fn set_world(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, world: &World) {
-        let vertices = |slot: &mut Option<wgpu::Buffer>, data: &[u8]| {
-            if data.is_empty() {
-                *slot = None;
-            } else if let Some(buffer) = slot.as_ref().filter(|b| b.size() == data.len() as u64) {
-                queue.write_buffer(buffer, 0, data);
-            } else {
-                *slot = Some(
-                    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: None,
-                        contents: data,
-                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                    }),
-                );
-            }
-        };
-        vertices(&mut self.triangles, world.triangles);
+        fill(device, queue, &mut self.triangles, world.triangles);
         if self.triangle_count as usize != world.triangle_count() {
             self.blend_indices = None;
         }
         self.triangle_count = world.triangle_count() as u32;
         self.set_lighting(device, queue, world);
-        vertices(&mut self.lines, world.lines);
+        fill(device, queue, &mut self.lines, world.lines);
         self.line_count = (world.lines.len() / LINE_BYTES) as u32;
         self.lines_before_markers = world.lines_before_markers;
-        vertices(&mut self.markers, world.markers);
+        (self.tail, self.tail_count, self.tail_before_markers) = (None, 0, 0);
+        fill(device, queue, &mut self.markers, world.markers);
         self.marker_count = (world.markers.len() / MARKER_BYTES) as u32;
-        self.extent = 4.0;
-        for record in world
-            .lines
-            .as_chunks::<LINE_BYTES>()
-            .0
-            .iter()
-            .map(|l| &l[..24])
-            .chain(
-                world
-                    .markers
-                    .as_chunks::<MARKER_BYTES>()
-                    .0
-                    .iter()
-                    .map(|m| &m[..12]),
-            )
-        {
-            for i in 0..record.len() / 4 {
-                self.extent = self.extent.max(float_at(record, i).abs());
-            }
-        }
-        self.centers.clear();
         let count = self.triangle_count as usize;
+        self.centers.clear();
         if self.centers.capacity() > 2 * count {
             self.centers = Vec::with_capacity(count);
         } else {
             self.centers.reserve_exact(count);
         }
-        let words = world.stride() / 12; // of a vertex
-        for triangle in world.triangles.chunks_exact(world.stride()) {
-            let corner = |axis: usize, k: usize| float_at(triangle, k * words + axis);
-            let center =
-                [0, 1, 2].map(|axis| (corner(axis, 0) + corner(axis, 1) + corner(axis, 2)) / 3.0);
-            for k in 0..3 {
-                for axis in 0..3 {
-                    self.extent = self.extent.max(corner(axis, k).abs());
-                }
-            }
-            self.centers.push(center);
+        let triangles = world.triangles.chunks_exact(world.stride());
+        self.centers.extend(triangles.clone().map(center));
+        let lines = world.lines.as_chunks::<LINE_BYTES>().0;
+        let markers = world.markers.as_chunks::<MARKER_BYTES>().0;
+        self.reach = Reach {
+            triangles: triangles.map(triangle_reach).collect(),
+            lines: lines.iter().map(|l| reach(l, 6)).collect(),
+            tail: 0.0,
+            markers: markers.iter().map(|m| reach(m, 3)).collect(),
+        };
+        self.extent = self.reach.most(lines.len());
+    }
+
+    /// Whether the patch fits the world that is here.
+    pub fn accepts(&self, patch: &Patch) -> Result<(), String> {
+        if self.lit.is_some() && !patch.triangles.is_empty() {
+            return Err("the triangles of a lit world have no patches".into());
         }
+        if patch.triangle_count != self.triangle_count
+            || patch.marker_count != self.marker_count
+            || patch.lines_kept as usize > self.reach.lines.len()
+        {
+            return Err("patch for another world".into());
+        }
+        Ok(())
+    }
+
+    /// Changes the world that is here; see `accepts`.
+    pub fn patch_world(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, patch: &Patch) {
+        write_runs(queue, &self.triangles, &patch.triangles, TRIANGLE_BYTES);
+        write_runs(queue, &self.lines, &patch.lines, LINE_BYTES);
+        write_runs(queue, &self.markers, &patch.markers, MARKER_BYTES);
+        fill(device, queue, &mut self.tail, patch.tail);
+        self.tail_count = (patch.tail.len() / LINE_BYTES) as u32;
+        self.tail_before_markers = patch.tail_before_markers;
+        (self.line_count, self.lines_before_markers) = (patch.lines_kept, patch.lines_kept);
+        for run in &patch.triangles {
+            let triangles = run.records.chunks_exact(TRIANGLE_BYTES);
+            for (i, triangle) in triangles.enumerate() {
+                self.centers[run.first + i] = center(triangle);
+                self.reach.triangles[run.first + i] = triangle_reach(triangle);
+            }
+        }
+        update_reach(&mut self.reach.lines, &patch.lines, LINE_BYTES, 6);
+        update_reach(&mut self.reach.markers, &patch.markers, MARKER_BYTES, 3);
+        let tail = patch.tail.as_chunks::<LINE_BYTES>().0;
+        self.reach.tail = largest(tail.iter().map(|l| reach(l, 6)));
+        self.extent = self.reach.most(patch.lines_kept as usize);
     }
 
     fn set_lighting(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, world: &World) {
@@ -374,19 +456,19 @@ impl Scene {
     }
 
     /// The same for a lit world, in runs that blend alike. all: also the triangles of solid materials.
-    pub fn runs(&self, back: [f32; 3], all: bool) -> (Vec<u32>, Vec<Run>) {
+    pub fn runs(&self, back: [f32; 3], all: bool) -> (Vec<u32>, Vec<BlendRun>) {
         let chosen = (0..self.triangle_count)
             .filter(|&t| all || self.blends[t as usize] != 0)
             .collect();
         let mut indices = Vec::new();
-        let mut runs: Vec<Run> = Vec::new();
+        let mut runs: Vec<BlendRun> = Vec::new();
         for t in self.sorted(chosen, back) {
             let blend = self.blends[t as usize].max(1);
             let from = indices.len() as u32;
             indices.extend([t * 3, t * 3 + 1, t * 3 + 2]);
             match runs.last_mut().filter(|run| run.blend == blend) {
                 Some(run) => run.indices.end = from + 3,
-                None => runs.push(Run {
+                None => runs.push(BlendRun {
                     blend,
                     indices: from..from + 3,
                 }),

@@ -4,7 +4,7 @@ use crate::gpu::{
     buffer_layout, create_pipeline, layout_entry, Kind, COLOR_FORMAT, FACE_DEPTH_FORMAT, FLAG_BLEND,
 };
 use crate::message::LIT_TRIANGLE_BYTES;
-use crate::scene::{Run, Scene};
+use crate::scene::{BlendRun, Scene};
 
 /// Draw from far to near without comparing depths, as the PlayStation did.
 const FLAG_PAINTER: u32 = 256;
@@ -270,7 +270,7 @@ impl LitPipelines {
         scene: &mut Scene,
         flags: u32,
         back: [f32; 3],
-    ) -> Vec<Run> {
+    ) -> Vec<BlendRun> {
         if scene.lit.is_none() || scene.triangle_count == 0 {
             return Vec::new();
         }
@@ -294,7 +294,7 @@ impl LitPipelines {
     }
 
     /// The faces of a lit scene, whose vertices are already set.
-    pub fn draw(&self, pass: &mut wgpu::RenderPass, scene: &Scene, flags: u32, runs: &[Run]) {
+    pub fn draw(&self, pass: &mut wgpu::RenderPass, scene: &Scene, flags: u32, runs: &[BlendRun]) {
         let Some(bindings) = scene.lit.as_ref().and_then(|lit| lit.bindings.as_ref()) else {
             return;
         };
