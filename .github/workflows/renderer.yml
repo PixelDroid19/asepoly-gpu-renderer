@@ -165,7 +165,8 @@ jobs:
               $ws.CloseOutputAsync([System.Net.WebSockets.WebSocketCloseStatus]::NormalClosure, 'bye', [System.Threading.CancellationToken]::None).GetAwaiter().GetResult()
             } catch {}
             $ws.Dispose()
-            Start-Sleep -Milliseconds 800
+            # It waits half a second for another client and then closes the graphics device.
+            Wait-Process -Name 'model3d-gpu' -Timeout 5 -ErrorAction SilentlyContinue
             if (Get-Process -Name 'model3d-gpu' -ErrorAction SilentlyContinue) {
               Stop-Process -Name 'model3d-gpu' -Force -ErrorAction SilentlyContinue
               throw "Orphan model3d-gpu.exe left running for $dirName"
