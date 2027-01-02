@@ -305,13 +305,14 @@ fn clients_draw_lit_worlds_at_the_same_time() {
     });
 }
 
-/// Words of an unlit world or of its parts, to send it whole or as a patch of another one.
+/// Words of a world or of its parts, to send it whole or as a patch of another one.
 #[derive(Clone, PartialEq)]
 struct Parts {
-    triangles: Vec<[u32; 18]>,
-    lines: Vec<[u32; 14]>,
-    guides: Vec<[u32; 14]>, // over the markers
-    markers: Vec<[u32; 5]>,
+    lights: Option<Vec<u32>>, // of a lit world, whose triangles have other data
+    triangles: Vec<Vec<u32>>,
+    lines: Vec<Vec<u32>>,
+    guides: Vec<Vec<u32>>, // over the markers
+    markers: Vec<Vec<u32>>,
 }
 
 impl Parts {
@@ -320,6 +321,7 @@ impl Parts {
         let place = |i: u32| i as f32 / side as f32 * 2.0 - 1.0;
         let vertex = |x: u32, y: u32| floats([place(x), place(y), 0.0, 0.5, 0.5, 1.0]);
         let mut parts = Parts {
+            lights: None,
             triangles: vec![],
             lines: vec![],
             guides: vec![],
@@ -330,9 +332,7 @@ impl Parts {
                 let [a, b, c, d] =
                     [(0, 0), (1, 0), (1, 1), (0, 1)].map(|o| vertex(x + o.0, y + o.1));
                 for corners in [[a, b, c], [a, c, d]] {
-                    parts
-                        .triangles
-                        .push(std::array::from_fn(|i| corners[i / 6][i % 6]));
+                    parts.triangles.push(corners.concat());
                 }
                 parts.lines.push(line(
                     [place(x), place(y), 0.0],
@@ -347,8 +347,28 @@ impl Parts {
         parts
     }
 
+    /// The same under a sun, with a shadow map when `map` is its side. Glass is every fifth triangle.
+    fn lit(mut self, map: u32) -> Self {
+        self.lights = Some(sun(1.0, map));
+        for (i, triangle) in self.triangles.iter_mut().enumerate() {
+            let material = if i % 5 == 0 { 100 << 8 } else { 255 << 8 };
+            let vertices = triangle.chunks(6).map(|v| {
+                let normal = floats([0.0, 0.0, 1.0]);
+                [&v[..5], &normal[..], &[u32::MAX, material]].concat()
+            });
+            *triangle = vertices.collect::<Vec<_>>().concat();
+        }
+        self
+    }
+
     fn whole(&self) -> Vec<u8> {
-        let mut words = vec![0x5733_444D, self.triangles.len() as u32];
+        let mut words = vec![if self.lights.is_some() {
+            0x5333_444D
+        } else {
+            0x5733_444D
+        }];
+        words.extend(self.lights.iter().flatten());
+        words.push(self.triangles.len() as u32);
         words.extend(self.triangles.iter().flatten());
         let lines = self.lines.len() as u32;
         words.extend([lines + self.guides.len() as u32, lines]);
@@ -358,11 +378,17 @@ impl Parts {
         message(&words).into_data().to_vec()
     }
 
-    /// What takes `before` to these parts; the lines after the first `kept` are sent again.
-    fn patch(&self, before: &Self, kept: usize) -> Vec<u8> {
-        let mut words = vec![0x5033_444D];
+    /// What takes `before` to these parts. The lines after the first `had` become the ones after the first `kept`.
+    fn patch(&self, before: &Self, had: usize, kept: usize) -> Vec<u8> {
+        let lights = self
+            .lights
+            .as_ref()
+            .filter(|_| self.lights != before.lights);
+        let flags = u32::from(self.lights.is_some()) | u32::from(lights.is_some()) << 1;
+        let mut words = vec![0x5033_444D, flags];
+        words.extend(lights.into_iter().flatten());
         push_runs(&mut words, &before.triangles, &self.triangles);
-        push_runs(&mut words, &before.lines[..kept], &self.lines[..kept]);
+        push_runs(&mut words, &before.lines[..had], &self.lines[..kept]);
         let tail = &self.lines[kept..];
         words.extend([(tail.len() + self.guides.len()) as u32, tail.len() as u32]);
         words.extend(tail.iter().chain(&self.guides).flatten());
@@ -371,26 +397,55 @@ impl Parts {
     }
 }
 
-fn line(p: [f32; 3], q: [f32; 3], color: u32) -> [u32; 14] {
-    let mut words = [0; 14];
-    words[..3].copy_from_slice(&floats(p));
-    words[3..6].copy_from_slice(&floats(q));
-    words[6] = color;
-    words[7] = 1; // behind what is in front of it
+/// Lights, maps and ambient light of a world with a sun, as `MD3S` has them.
+fn sun(strength: f32, map: u32) -> Vec<u32> {
+    let views = u32::from(map > 0);
+    let mut words = vec![1, views, map.max(1), 0];
+    words.extend(floats([0.25, 0.25, 0.25, 0.0]));
+    words.extend(floats([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0]));
+    words.extend(floats([strength, strength, strength, 0.0]));
+    words.extend([0, if map > 0 { 0 } else { u32::MAX }, 0, 0]);
+    if map > 0 {
+        // a little from one side, so that what is raised throws its shadow beside it
+        words.extend(floats([0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0]));
+        words.extend(floats([0.15, 0.0, -0.1, 0.0, 0.0, 0.0, 0.5, 1.0]));
+    }
     words
 }
 
-fn marker(p: [f32; 3], color: u32) -> [u32; 5] {
-    let [x, y, z] = floats(p);
-    [x, y, z, color, 1]
+fn line(p: [f32; 3], q: [f32; 3], color: u32) -> Vec<u32> {
+    let mut words = floats(p).to_vec();
+    words.extend(floats(q));
+    words.extend([color, 1]); // behind what is in front of it
+    words.resize(14, 0);
+    words
 }
 
-fn push_runs<const N: usize>(words: &mut Vec<u32>, before: &[[u32; N]], now: &[[u32; N]]) {
-    assert_eq!(before.len(), now.len());
-    let changed: Vec<usize> = (0..now.len()).filter(|&i| before[i] != now[i]).collect();
-    words.extend([now.len() as u32, changed.len() as u32]);
-    words.extend(changed.iter().flat_map(|&i| [i as u32, 1]));
-    words.extend(changed.iter().flat_map(|&i| now[i]));
+fn marker(p: [f32; 3], color: u32) -> Vec<u32> {
+    [&floats(p)[..], &[color, 1]].concat()
+}
+
+/// A run for every record that is another one, and one more for what comes or goes between what stays.
+fn push_runs(words: &mut Vec<u32>, before: &[Vec<u32>], now: &[Vec<u32>]) {
+    let alike = before.iter().rev().zip(now.iter().rev());
+    let mut after = alike.take_while(|(a, b)| a == b).count();
+    if before.len() == now.len() {
+        after = 0;
+    }
+    let (old, new) = (before.len() - after, now.len() - after);
+    let both = old.min(new);
+    let mut runs: Vec<[usize; 3]> = (0..both)
+        .filter(|&i| before[i] != now[i])
+        .map(|i| [i, 1, 1])
+        .collect();
+    let mut records: Vec<&Vec<u32>> = runs.iter().map(|run| &now[run[0]]).collect();
+    if old != new {
+        runs.push([both, old - both, new - both]);
+        records.extend(&now[both..new]);
+    }
+    words.extend([now.len() as u32, runs.len() as u32]);
+    words.extend(runs.iter().flatten().map(|&word| word as u32));
+    words.extend(records.into_iter().flatten());
 }
 
 /// A frame with markers and lines that can be seen; see `frame`.
@@ -401,18 +456,80 @@ fn marked_frame(flags: u32) -> Vec<u8> {
     view
 }
 
-#[test]
-fn a_patched_world_looks_like_a_whole_one() {
+/// A world, how many lines of the one before its patch tells the changes of, and how many they become.
+type Step = (Parts, usize, usize);
+
+/// Sends the steps to one client as patches and to another one whole, and compares what they draw.
+fn compare_steps(clients: &mut [model3d_gpu::Client; 2], first: &Parts, steps: &[Step]) {
     const BLEND: u32 = 8;
-    let _device = only_device();
-    let renderer = model3d_gpu::Renderer::new().unwrap();
-    let (mut patched, mut whole) = (renderer.client(), renderer.client());
     let texture = message(&[0x5433_444D, 1, 1, 0, 0, 1, 1, 0x8000_00FF]).into_data();
-    let first = Parts::sheet(6);
-    for client in [&mut patched, &mut whole] {
+    for client in clients.iter_mut() {
         client.submit(&texture).unwrap();
         client.submit(&first.whole()).unwrap();
     }
+    let mut before = first;
+    let mut seen = std::collections::HashSet::new();
+    for (i, (step, had, kept)) in steps.iter().enumerate() {
+        clients[0].submit(&step.patch(before, *had, *kept)).unwrap();
+        clients[1].submit(&step.whole()).unwrap();
+        for flags in [0, BLEND] {
+            let view = marked_frame(flags);
+            let [patched, whole] = clients
+                .each_mut()
+                .map(|c| c.submit(&view).unwrap().unwrap());
+            assert!(patched == whole, "step {i} differs");
+            seen.insert(patched);
+        }
+        before = step;
+    }
+    assert!(seen.len() > steps.len(), "the steps look alike");
+}
+
+/// Adds triangles among the others and after them, lines after the first 20 and markers at the end; then takes
+/// some of each away, and at last all the triangles and markers. The first 30 lines of `now` stay.
+fn growing_steps(mut now: Parts) -> Vec<Step> {
+    let mut steps = vec![];
+    let raised = |triangle: &Vec<u32>, z: f32| {
+        let mut words = triangle.clone();
+        for vertex in words.chunks_mut(triangle.len() / 3) {
+            vertex[2] = z.to_bits();
+        }
+        words
+    };
+    let more: Vec<_> = now.triangles[30..34]
+        .iter()
+        .map(|t| raised(t, 0.5))
+        .collect();
+    now.triangles[3] = raised(&now.triangles[3], 0.7);
+    now.triangles.splice(40..40, more.clone());
+    now.lines.splice(
+        20..20,
+        [-0.5, -0.2, 0.3, 0.8].map(|x| line([x, -1.0, 1.0], [x, 1.0, 1.0], RED)),
+    );
+    now.markers.push(marker([0.5, 0.5, 1.0], RED));
+    now.markers.push(marker([-0.5, 0.5, 1.0], RED));
+    steps.push((now.clone(), 30, 34));
+    now.triangles.extend(more.iter().map(|t| raised(t, 2.0)));
+    now.triangles[9] = raised(&now.triangles[9], 0.3);
+    steps.push((now.clone(), 34, 34));
+    now.triangles.drain(10..25);
+    now.lines.drain(5..14);
+    now.markers.truncate(20);
+    steps.push((now.clone(), 34, 25));
+    now.markers.clear();
+    now.triangles.clear();
+    steps.push((now.clone(), 25, 25));
+    now.triangles = more;
+    steps.push((now, 25, 25));
+    steps
+}
+
+#[test]
+fn a_patched_world_looks_like_a_whole_one() {
+    let _device = only_device();
+    let renderer = model3d_gpu::Renderer::new().unwrap();
+    let mut clients = [renderer.client(), renderer.client()];
+    let first = Parts::sheet(6);
     let mut steps = vec![];
     let mut now = first.clone();
     // moves a corner far away, so that the depth of the whole scene changes, and back
@@ -421,83 +538,80 @@ fn a_patched_world_looks_like_a_whole_one() {
         now.triangles[21][2] = (-z).to_bits();
         now.lines[3] = line([-1.0, -1.0, z], [1.0, 1.0, 0.0], RED);
         now.markers[7] = marker([0.2, 0.1, z], RED);
-        steps.push((now.clone(), 36));
+        steps.push((now.clone(), 36, 36));
     }
+    let moved = now.lines[3].clone();
     now.guides = vec![line([-1.0, 1.0, 1.0], [1.0, -1.0, 1.0], 0xFFFF_FFFF); 3];
-    steps.push((now.clone(), 36));
+    steps.push((now.clone(), 36, 36));
     now.lines.truncate(30);
     now.lines
-        .extend([line([-0.5, 0.0, 1.0], [0.5, 0.0, 1.0], RED); 9]);
-    steps.push((now.clone(), 30));
+        .extend(vec![line([-0.5, 0.0, 1.0], [0.5, 0.0, 1.0], RED); 9]);
+    steps.push((now.clone(), 30, 30));
     now.guides.clear();
     now.lines.truncate(30);
-    steps.push((now.clone(), 30));
+    steps.push((now.clone(), 30, 30));
     // the lines that were left out come back as they were
     now.lines = first.lines.clone();
-    now.lines[3] = steps[0].0.lines[3];
-    steps.push((now, 30));
-    let mut before = first.clone();
-    let mut seen = std::collections::HashSet::new();
-    for (i, (step, kept)) in steps.iter().enumerate() {
-        patched.submit(&step.patch(&before, *kept)).unwrap();
-        whole.submit(&step.whole()).unwrap();
-        for flags in [0, BLEND] {
-            let view = marked_frame(flags);
-            let image = patched.submit(&view).unwrap().unwrap();
-            assert!(
-                image == whole.submit(&view).unwrap().unwrap(),
-                "step {i} differs"
-            );
-            seen.insert(image);
-        }
-        before = step.clone();
-    }
-    assert!(seen.len() > steps.len(), "the steps look alike");
+    now.lines[3] = moved;
+    steps.push((now.clone(), 30, 30));
+    steps.extend(growing_steps(now));
+    compare_steps(&mut clients, &first, &steps);
 
     // A patch that is refused leaves the scene as it was.
-    let view = marked_frame(0);
+    let (before, view) = (&steps[steps.len() - 1].0, marked_frame(0));
+    let [patched, _] = &mut clients;
     let image = patched.submit(&view).unwrap().unwrap();
-    let mut bad = before.clone();
-    bad.triangles.pop();
-    let mut shorter = before.clone();
-    shorter.triangles.pop();
-    assert!(patched.submit(&bad.patch(&shorter, 30)).is_err());
+    let mut other = before.clone();
+    other.triangles.pop();
+    assert!(patched.submit(&other.patch(&other, 25, 25)).is_err());
     let mut longer = before.clone();
-    longer.lines.extend([line([0.0; 3], [1.0; 3], RED); 9]);
+    longer.lines.extend(vec![line([0.0; 3], [1.0; 3], RED); 9]);
+    let lines = longer.lines.len();
     assert!(patched
-        .submit(&longer.patch(&longer, longer.lines.len()))
+        .submit(&longer.patch(&longer, lines, lines))
         .is_err());
+    let lit = before.clone().lit(0);
+    assert!(patched.submit(&lit.patch(&lit, 25, 25)).is_err());
     assert!(image == patched.submit(&view).unwrap().unwrap());
 
     // There is nothing to patch before the first world.
     assert!(renderer
         .client()
-        .submit(&before.patch(&before, 30))
+        .submit(&before.patch(before, 25, 25))
         .is_err());
+}
 
-    // A lit world can have other lines, but not other triangles.
-    let light = lit_world(1.0, 0, u32::MAX, 255 << 8);
-    for client in [&mut patched, &mut whole] {
-        client.submit(&light).unwrap();
+#[test]
+fn a_patched_lit_world_looks_like_a_whole_one() {
+    let _device = only_device();
+    let renderer = model3d_gpu::Renderer::new().unwrap();
+    for map in [0, 64] {
+        let mut clients = [renderer.client(), renderer.client()];
+        let first = Parts::sheet(6).lit(map);
+        let mut now = first.clone();
+        let mut steps = vec![];
+        for z in [0.6f32, 0.9] {
+            now.triangles[20][2] = z.to_bits();
+            now.triangles[21][12] = z.to_bits();
+            steps.push((now.clone(), 36, 36));
+        }
+        now.triangles[31][9] = 2 | 255 << 8; // it adds now
+        now.triangles[31][19] = 2 | 255 << 8;
+        now.triangles[31][29] = 2 | 255 << 8;
+        steps.push((now.clone(), 36, 36));
+        now.lights = Some(sun(0.5, map));
+        steps.push((now.clone(), 36, 36));
+        now.lights = Some(sun(0.5, 32)); // other maps
+        now.triangles[40][2] = 0.8f32.to_bits();
+        steps.push((now.clone(), 36, 36));
+        now.lights = Some(sun(0.7, 0));
+        steps.push((now.clone(), 36, 36));
+        now.lights = Some(sun(0.7, map));
+        steps.push((now.clone(), 36, 30));
+        now.lines.truncate(30);
+        steps.extend(growing_steps(now));
+        compare_steps(&mut clients, &first, &steps);
+        let plain = Parts::sheet(6);
+        assert!(clients[0].submit(&plain.patch(&plain, 30, 30)).is_err());
     }
-    let one = Parts {
-        triangles: vec![[0; 18]],
-        lines: vec![],
-        guides: vec![],
-        markers: vec![],
-    };
-    let mut marked = one.clone();
-    marked.guides = vec![line([-1.0, 0.0, 1.0], [1.0, 0.0, 1.0], RED)];
-    let plain = patched.submit(&view).unwrap().unwrap();
-    patched.submit(&marked.patch(&one, 0)).unwrap();
-    let mut words = light[..light.len() - 12].to_vec();
-    words.extend(message(&[1, 0]).into_data());
-    words.extend(message(&marked.guides[0]).into_data());
-    words.extend([0; 4]);
-    whole.submit(&words).unwrap();
-    let image = patched.submit(&view).unwrap().unwrap();
-    assert!(image != plain && image == whole.submit(&view).unwrap().unwrap());
-    let mut moved = one.clone();
-    moved.triangles[0][0] = 1;
-    assert!(patched.submit(&moved.patch(&one, 0)).is_err());
 }

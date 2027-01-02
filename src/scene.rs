@@ -2,9 +2,10 @@
 
 use wgpu::util::DeviceExt;
 
+use crate::budget::{shadow_bytes, world_bytes};
 use crate::message::{
-    float_at, word_at, Lighting, Patch, Run, TexturePart, World, LIGHTING_BYTES, LINE_BYTES,
-    MARKER_BYTES, TRIANGLE_BYTES,
+    float_at, word_at, Changes, Lighting, Patch, TexturePart, World, LIGHTING_BYTES, LINE_BYTES,
+    MARKER_BYTES,
 };
 
 pub struct Scene {
@@ -217,13 +218,45 @@ fn center(triangle: &[u8]) -> [f32; 3] {
     [0, 1, 2].map(|axis| (corner(axis, 0) + corner(axis, 1) + corner(axis, 2)) / 3.0)
 }
 
-fn update_reach(list: &mut [f32], runs: &[Run], stride: usize, words: usize) {
-    for run in runs {
-        for (i, record) in run.records.chunks_exact(stride).enumerate() {
-            list[run.first + i] = reach(record, words);
-        }
+/// How a triangle of a lit world covers what is behind it. A material that is not solid blends as `alpha`
+/// when it names no other way.
+fn blend(triangle: &[u8]) -> u8 {
+    let material = word_at(triangle, 9);
+    let kind = (material & 7) as u8;
+    if kind == 0 && (material >> 8) & 255 < 255 {
+        1
+    } else {
+        kind.min(4)
     }
 }
+
+/// Takes the changes to what is kept of each record.
+fn change_list<T: Copy>(list: &mut Vec<T>, changes: &Changes, of: impl Fn(&[u8]) -> T) {
+    if changes.in_place() {
+        for run in &changes.runs {
+            for (slot, record) in list[run.first..]
+                .iter_mut()
+                .zip(run.records.chunks_exact(changes.stride))
+            {
+                *slot = of(record);
+            }
+        }
+        return;
+    }
+    let old = std::mem::replace(list, Vec::with_capacity(changes.total as usize));
+    let mut at = 0;
+    for run in &changes.runs {
+        list.extend_from_slice(&old[at..run.first]);
+        list.extend(run.records.chunks_exact(changes.stride).map(&of));
+        at = run.first + run.removed;
+    }
+    let rest = changes.total as usize - list.len();
+    list.extend_from_slice(&old[at..at + rest]);
+}
+
+const RECORDS: wgpu::BufferUsages = wgpu::BufferUsages::VERTEX
+    .union(wgpu::BufferUsages::COPY_DST)
+    .union(wgpu::BufferUsages::COPY_SRC);
 
 /// Puts `data` in the buffer, in another one when its size changes.
 fn fill(device: &wgpu::Device, queue: &wgpu::Queue, slot: &mut Option<wgpu::Buffer>, data: &[u8]) {
@@ -236,16 +269,57 @@ fn fill(device: &wgpu::Device, queue: &wgpu::Queue, slot: &mut Option<wgpu::Buff
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: None,
                 contents: data,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                usage: RECORDS,
             }),
         );
     }
 }
 
-fn write_runs(queue: &wgpu::Queue, buffer: &Option<wgpu::Buffer>, runs: &[Run], stride: usize) {
-    for (buffer, run) in buffer.iter().flat_map(|b| runs.iter().map(move |r| (b, r))) {
-        queue.write_buffer(buffer, (run.first * stride) as u64, run.records);
+/// Takes the changes to a buffer. When records come or go it is another one, that gets the rest from the one of
+/// before inside the GPU.
+fn change_buffer(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    slot: &mut Option<wgpu::Buffer>,
+    changes: &Changes,
+) {
+    let bytes = |records: usize| (records * changes.stride) as u64;
+    if changes.in_place() {
+        for (buffer, run) in slot
+            .iter()
+            .flat_map(|b| changes.runs.iter().map(move |r| (b, r)))
+        {
+            queue.write_buffer(buffer, bytes(run.first), run.records);
+        }
+        return;
     }
+    let old = slot.take();
+    if changes.total == 0 {
+        return;
+    }
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: bytes(changes.total as usize),
+        usage: RECORDS,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let mut keep = |from: usize, to: usize, count: usize| {
+        if let Some(old) = old.as_ref().filter(|_| count > 0) {
+            encoder.copy_buffer_to_buffer(old, bytes(from), &buffer, bytes(to), bytes(count));
+        }
+    };
+    let (mut from, mut to) = (0, 0);
+    for run in &changes.runs {
+        let kept = run.first - from;
+        keep(from, to, kept);
+        queue.write_buffer(&buffer, bytes(to + kept), run.records);
+        to += kept + run.added(changes.stride);
+        from = run.first + run.removed;
+    }
+    keep(from, to, changes.total as usize - to);
+    queue.submit([encoder.finish()]);
+    *slot = Some(buffer);
 }
 
 impl Scene {
@@ -318,39 +392,64 @@ impl Scene {
 
     /// Whether the patch fits the world that is here.
     pub fn accepts(&self, patch: &Patch) -> Result<(), String> {
-        if self.lit.is_some() && !patch.triangles.is_empty() {
-            return Err("the triangles of a lit world have no patches".into());
-        }
-        if patch.triangle_count != self.triangle_count
-            || patch.marker_count != self.marker_count
-            || patch.lines_kept as usize > self.reach.lines.len()
+        if patch.lit != self.lit.is_some()
+            || !patch.triangles.fit(self.centers.len(), false)
+            || !patch.lines.fit(self.reach.lines.len(), true)
+            || !patch.markers.fit(self.reach.markers.len(), false)
         {
             return Err("patch for another world".into());
         }
         Ok(())
     }
 
+    /// What the world will take with a patch that fits.
+    pub fn bytes_after(&self, patch: &Patch) -> u64 {
+        let lines = if patch.lines.in_place() {
+            self.reach.lines.len() // also the ones that are left out
+        } else {
+            patch.lines.total as usize
+        };
+        let shadows = match (&patch.lighting, &self.lit) {
+            (Some(lighting), _) => shadow_bytes(lighting.views, lighting.map_size),
+            (None, Some(lit)) => shadow_bytes(lit.views, lit.maps.width()),
+            (None, None) => 0,
+        };
+        let (triangles, markers) = (patch.triangles.total as usize, patch.markers.total as usize);
+        world_bytes(triangles, patch.triangles.stride, lines, markers)
+            + patch.tail.len() as u64
+            + shadows
+    }
+
     /// Changes the world that is here; see `accepts`.
     pub fn patch_world(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, patch: &Patch) {
-        write_runs(queue, &self.triangles, &patch.triangles, TRIANGLE_BYTES);
-        write_runs(queue, &self.lines, &patch.lines, LINE_BYTES);
-        write_runs(queue, &self.markers, &patch.markers, MARKER_BYTES);
+        change_buffer(device, queue, &mut self.triangles, &patch.triangles);
+        change_buffer(device, queue, &mut self.lines, &patch.lines);
+        change_buffer(device, queue, &mut self.markers, &patch.markers);
         fill(device, queue, &mut self.tail, patch.tail);
         self.tail_count = (patch.tail.len() / LINE_BYTES) as u32;
         self.tail_before_markers = patch.tail_before_markers;
-        (self.line_count, self.lines_before_markers) = (patch.lines_kept, patch.lines_kept);
-        for run in &patch.triangles {
-            let triangles = run.records.as_chunks::<TRIANGLE_BYTES>().0;
-            for (i, triangle) in triangles.iter().enumerate() {
-                self.centers[run.first + i] = center(triangle);
-                self.reach.triangles[run.first + i] = triangle_reach(triangle);
-            }
+        (self.line_count, self.lines_before_markers) = (patch.lines.total, patch.lines.total);
+        self.marker_count = patch.markers.total;
+        if self.triangle_count != patch.triangles.total {
+            self.blend_indices = None;
+            self.triangle_count = patch.triangles.total;
         }
-        update_reach(&mut self.reach.lines, &patch.lines, LINE_BYTES, 6);
-        update_reach(&mut self.reach.markers, &patch.markers, MARKER_BYTES, 3);
+        change_list(&mut self.centers, &patch.triangles, center);
+        change_list(&mut self.reach.triangles, &patch.triangles, triangle_reach);
+        change_list(&mut self.reach.lines, &patch.lines, |l| reach(l, 6));
+        change_list(&mut self.reach.markers, &patch.markers, |m| reach(m, 3));
         let tail = patch.tail.as_chunks::<LINE_BYTES>().0;
         self.reach.tail = largest(tail.iter().map(|l| reach(l, 6)));
-        self.extent = self.reach.most(patch.lines_kept as usize);
+        self.extent = self.reach.most(patch.lines.total as usize);
+        if let Some(lighting) = &patch.lighting {
+            self.set_lights(device, queue, lighting);
+        }
+        if let Some(lit) = &mut self.lit {
+            change_list(&mut self.blends, &patch.triangles, blend);
+            if !patch.triangles.runs.is_empty() {
+                lit.drawn = None;
+            }
+        }
     }
 
     fn set_lighting(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, world: &World) {
@@ -359,24 +458,18 @@ impl Scene {
             self.lit = None;
             return;
         };
-        if !self.lit.as_ref().is_some_and(|lit| lit.fits(lighting)) {
-            self.lit = Some(Lit::new(device, lighting));
-        }
-        if let Some(lit) = &mut self.lit {
-            queue.write_buffer(&lit.uniforms, 0, &lighting.uniforms);
-            lit.drawn = None;
-        }
-        // a material that is not solid blends as `alpha` when it names no other way
+        self.set_lights(device, queue, lighting);
         self.blends
-            .extend(world.triangles.chunks_exact(world.stride()).map(|t| {
-                let material = word_at(t, 9);
-                let kind = (material & 7) as u8;
-                if kind == 0 && (material >> 8) & 255 < 255 {
-                    1
-                } else {
-                    kind.min(4)
-                }
-            }));
+            .extend(world.triangles.chunks_exact(world.stride()).map(blend));
+    }
+
+    fn set_lights(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, lighting: &Lighting) {
+        let fitting = self.lit.take().filter(|lit| lit.fits(lighting));
+        let lit = self
+            .lit
+            .insert(fitting.unwrap_or_else(|| Lit::new(device, lighting)));
+        queue.write_buffer(&lit.uniforms, 0, &lighting.uniforms);
+        lit.drawn = None;
     }
 
     pub fn set_texture(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, part: &TexturePart) {

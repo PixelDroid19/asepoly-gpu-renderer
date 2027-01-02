@@ -18,7 +18,7 @@ pub const MAX_MESSAGE: usize = 64 * 1024 * 1024 + 128;
 /// Space-separated fields. Clients should ignore keys they do not recognize.
 pub fn capabilities() -> String {
     format!(
-        "protocol=1 version={} max_side={} max_pixels={} max_message={} patches=1 lights=1 world_patches=1",
+        "protocol=1 version={} max_side={} max_pixels={} max_message={} patches=1 lights=1 world_patches=2",
         env!("CARGO_PKG_VERSION"),
         message::MAX_SIZE,
         message::MAX_PIXELS,
@@ -71,10 +71,12 @@ impl Client<'_> {
             return Err("message too long".into());
         }
         let request = message::parse(data)?;
+        let mut patched = 0;
         if let Message::Patch(patch) = &request {
             self.scene.accepts(patch)?;
+            patched = self.scene.bytes_after(patch);
         }
-        self.memory.reserve(&request)?;
+        self.memory.reserve(&request, patched)?;
         let gpu = self.gpu;
         // Queue writes keep staging memory until submitted, even without a draw.
         if self.pending_upload && !matches!(request, Message::Frame(_)) {

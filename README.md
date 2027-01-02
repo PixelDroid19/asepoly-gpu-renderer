@@ -44,7 +44,7 @@ of thumbnails, keep the connection open and send a new camera for each view.
 | --- | --- | --- |
 | `MD3W` | Replaces the geometry: triangles, lines and markers | 0.2.1 |
 | `MD3S` | The same with lights, shadows, materials and colours for every pixel | 0.3.0 |
-| `MD3P` | Changes some triangles, lines and markers of the last geometry | 0.4.0 |
+| `MD3P` | Changes, adds and takes away triangles, lines, markers and lights of the last geometry | 0.5.0 |
 | `MD3T` | Replaces the texture or a rectangle of it | 0.2.1 |
 | `MD3F` | Renders a frame and returns its pixels | 0.2.1 |
 
