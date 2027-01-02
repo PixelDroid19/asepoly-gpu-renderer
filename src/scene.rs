@@ -340,8 +340,8 @@ impl Scene {
         self.tail_before_markers = patch.tail_before_markers;
         (self.line_count, self.lines_before_markers) = (patch.lines_kept, patch.lines_kept);
         for run in &patch.triangles {
-            let triangles = run.records.chunks_exact(TRIANGLE_BYTES);
-            for (i, triangle) in triangles.enumerate() {
+            let triangles = run.records.as_chunks::<TRIANGLE_BYTES>().0;
+            for (i, triangle) in triangles.iter().enumerate() {
                 self.centers[run.first + i] = center(triangle);
                 self.reach.triangles[run.first + i] = triangle_reach(triangle);
             }
